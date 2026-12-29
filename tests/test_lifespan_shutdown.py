@@ -29,7 +29,7 @@ class CloseProbe:
 
     async def aclose(self) -> None:
         # Network resources must not close until every background user stopped.
-        assert self.tracker.stopped_tasks == 9
+        assert self.tracker.stopped_tasks == 10
         self.tracker.started.append(self.name)
         if len(self.tracker.started) == self.tracker.expected:
             self.tracker.all_started.set()
@@ -59,6 +59,9 @@ async def test_lifespan_stops_tasks_then_closes_every_client_concurrently(
         "neoclouds": CloseProbe("neoclouds", tracker),
         "gpu": CloseProbe("gpu", tracker),
         "sofr": CloseProbe("sofr", tracker),
+        "macro_matrix": CloseProbe("macro_matrix", tracker),
+        "deribit_options": CloseProbe("deribit_options", tracker),
+        "fortuna": CloseProbe("fortuna", tracker),
     }
     if broken_service is not None:
         # A service without aclose used to abort the eagerly-built gather
@@ -83,6 +86,9 @@ async def test_lifespan_stops_tasks_then_closes_every_client_concurrently(
         econ_calendar_countries="US,EU",
         news_channels=[],
         news_poll_seconds=15,
+        fortuna_api_key="",
+        fortuna_base_url="https://social-api.fortuna.cc",
+        fortuna_cache_seconds=600,
         enable_background_tasks=True,
     )
 
@@ -126,6 +132,7 @@ async def test_lifespan_stops_tasks_then_closes_every_client_concurrently(
     monkeypatch.setattr(main_module, "hyperliquid_discovery_loop", idle_loop)
     monkeypatch.setattr(main_module, "sofr_refresh_loop", idle_loop)
     monkeypatch.setattr(main_module, "crypto_etf_flows_loop", idle_loop)
+    monkeypatch.setattr(main_module, "market_intel_warm_loop", idle_loop)
     monkeypatch.setattr(main_module, "EconCalendarService", lambda *args, **kwargs: probes["econ"])
     monkeypatch.setattr(
         main_module, "EarningsCalendarService", lambda *args, **kwargs: probes["earnings"]
@@ -137,6 +144,15 @@ async def test_lifespan_stops_tasks_then_closes_every_client_concurrently(
     )
     monkeypatch.setattr(main_module, "GPUComputeService", lambda *args, **kwargs: probes["gpu"])
     monkeypatch.setattr(main_module, "SOFRService", lambda *args, **kwargs: probes["sofr"])
+    monkeypatch.setattr(
+        main_module, "MacroMatrixService", lambda *args, **kwargs: probes["macro_matrix"]
+    )
+    monkeypatch.setattr(
+        main_module,
+        "DeribitOptionsService",
+        lambda *args, **kwargs: probes["deribit_options"],
+    )
+    monkeypatch.setattr(main_module, "FortunaService", lambda *args, **kwargs: probes["fortuna"])
     monkeypatch.setattr(main_module, "stop_task", fake_stop_task)
     test_app = SimpleNamespace(state=SimpleNamespace())
 
@@ -146,7 +162,7 @@ async def test_lifespan_stops_tasks_then_closes_every_client_concurrently(
 
     await asyncio.wait_for(run_lifespan(), timeout=1.0)
 
-    assert tracker.stopped_tasks == 9
+    assert tracker.stopped_tasks == 10
     closable = {name for name, probe in probes.items() if isinstance(probe, CloseProbe)}
     assert set(tracker.started) == closable
     # Close failures (Hyperliquid raising, a service lacking aclose) are

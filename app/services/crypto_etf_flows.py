@@ -2,11 +2,13 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import math
 import re
+import statistics
 import subprocess
 import time
 from concurrent.futures import ThreadPoolExecutor
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 
 from app import db
@@ -29,6 +31,33 @@ FARSIDE_ASSETS = {
     },
 }
 MILLION = 1_000_000
+ISSUER_NAMES: dict[str, str] = {
+    "IBIT": "BlackRock",
+    "FBTC": "Fidelity",
+    "GBTC": "Grayscale",
+    "BTC": "Grayscale Mini",
+    "BITB": "Bitwise",
+    "ARKB": "ARK 21Shares",
+    "TBIT": "21Shares",
+    "HODL": "VanEck",
+    "BRRR": "Valkyrie",
+    "EZBC": "Franklin",
+    "BTCO": "Invesco",
+    "BTCW": "WisdomTree",
+    "ETHA": "BlackRock",
+    "FETH": "Fidelity",
+    "ETHE": "Grayscale",
+    "ETH": "Grayscale Mini",
+    "ETHW": "Bitwise",
+    "CETH": "21Shares",
+    "QETH": "Invesco",
+    "EZET": "Franklin",
+    "ETHV": "VanEck",
+    "BSOL": "Bitwise",
+    "GSOL": "Grayscale",
+    "VSOL": "VanEck",
+    "FSOL": "Fidelity",
+}
 
 
 class CryptoEtfFlowService:
@@ -298,11 +327,14 @@ def summarize_flow_asset(
     summary_rows = populated_rows
     latest = summary_rows[-1] if summary_rows else None
     latest_etf_flows = latest["etf_flows"] if latest else []
+    recent_dates, by_fund, other_funds, all_funds = _build_by_fund_table(summary_rows)
+    weekly_series, weekly_span = _build_weekly_series(summary_rows)
 
     return {
         "asset": asset,
         "name": name,
         "latest_date": latest["date"] if latest else None,
+        "settled_up_to": latest["date"] if latest else None,
         "latest_flow_usd": latest["flow_usd"] if latest else None,
         "latest_price_usd": None,
         "five_day_flow_usd": _sum_recent(summary_rows, 5),
@@ -310,7 +342,175 @@ def summarize_flow_asset(
         "leaders": _rank_etf_flows(latest_etf_flows, reverse=True),
         "laggards": _rank_etf_flows(latest_etf_flows, reverse=False),
         "rows": summary_rows[-20:],
+        "summary": _build_flow_summary(summary_rows),
+        "weekly_series": weekly_series,
+        "weekly_span": weekly_span,
+        "recent_dates": recent_dates,
+        "by_fund": by_fund,
+        "other_funds": other_funds,
+        "all_funds": all_funds,
     }
+
+
+def _flow_z_label(z_score: float | None) -> str:
+    if z_score is None:
+        return "Insufficient history"
+    if z_score >= 1.5:
+        return "Heavy inflow"
+    if z_score >= 0.5:
+        return "Above average"
+    if z_score <= -1.5:
+        return "Heavy outflow"
+    if z_score <= -0.5:
+        return "Below average"
+    return "Near average"
+
+
+def _rolling_window_stats(values: list[float], window: int) -> dict[str, object]:
+    if len(values) < window:
+        return {
+            "flow_usd": None,
+            "avg_usd": None,
+            "std_usd": None,
+            "z_score": None,
+            "label": "Insufficient history",
+        }
+    rolling = [sum(values[i - window + 1 : i + 1]) for i in range(window - 1, len(values))]
+    current = rolling[-1]
+    if len(rolling) < 2:
+        return {
+            "flow_usd": round(current),
+            "avg_usd": round(current),
+            "std_usd": None,
+            "z_score": None,
+            "label": "Insufficient history",
+        }
+    avg = statistics.fmean(rolling)
+    sd = statistics.stdev(rolling)
+    z = (current - avg) / sd if sd > 1e-6 and math.isfinite(sd) else 0.0
+    return {
+        "flow_usd": round(current),
+        "avg_usd": round(avg),
+        "std_usd": round(sd),
+        "z_score": round(z, 2),
+        "label": _flow_z_label(z),
+    }
+
+
+def _build_flow_summary(rows: list[dict[str, object]]) -> dict[str, dict[str, object]]:
+    flows: list[float] = []
+    for row in rows:
+        val = row.get("flow_usd")
+        if isinstance(val, int | float):
+            flows.append(float(val))
+    return {
+        "day": _rolling_window_stats(flows, 1),
+        "week": _rolling_window_stats(flows, 5),
+        "month": _rolling_window_stats(flows, 21),
+    }
+
+
+def _build_weekly_series(
+    rows: list[dict[str, object]],
+) -> tuple[list[dict[str, object]], dict[str, object] | None]:
+    buckets: dict[tuple[int, int], list[tuple[date, float]]] = {}
+    for row in rows:
+        raw_date = row.get("date")
+        flow = row.get("flow_usd")
+        if not isinstance(raw_date, str) or not isinstance(flow, int | float):
+            continue
+        try:
+            obs = date.fromisoformat(raw_date)
+        except ValueError:
+            continue
+        iso = obs.isocalendar()
+        buckets.setdefault((iso.year, iso.week), []).append((obs, float(flow)))
+
+    if not buckets:
+        return [], None
+    ordered_keys = sorted(buckets.keys())[-75:]
+    cumulative = 0.0
+    series: list[dict[str, object]] = []
+    min_flow = math.inf
+    max_flow = -math.inf
+    for key in ordered_keys:
+        entries = sorted(buckets[key], key=lambda item: item[0])
+        monday = date.fromisocalendar(key[0], key[1], 1)
+        friday = monday + timedelta(days=4)
+        total = sum(val for _, val in entries)
+        cumulative += total
+        min_flow = min(min_flow, total)
+        max_flow = max(max_flow, total)
+        series.append(
+            {
+                "week_start": monday.isoformat(),
+                "week_end": entries[-1][0].isoformat() if entries else friday.isoformat(),
+                "flow_usd": round(total),
+                "cumulative_usd": round(cumulative),
+            }
+        )
+    span: dict[str, object] = {
+        "start_date": series[0]["week_start"],
+        "end_date": series[-1]["week_end"],
+        "min_usd": round(min_flow) if math.isfinite(min_flow) else 0,
+        "max_usd": round(max_flow) if math.isfinite(max_flow) else 0,
+    }
+    return series, span
+
+
+def _build_by_fund_table(
+    rows: list[dict[str, object]],
+) -> tuple[list[str], list[dict[str, object]], dict[str, object], dict[str, object]]:
+    recent_5 = rows[-5:]
+    recent_dates = [str(row["date"]) for row in recent_5]
+    recent_20 = rows[-20:]
+    totals_abs: dict[str, float] = {}
+    for row in recent_20:
+        etf_flows = row.get("etf_flows")
+        if not isinstance(etf_flows, list):
+            continue
+        for entry in etf_flows:
+            if not isinstance(entry, dict):
+                continue
+            ticker = str(entry.get("ticker") or "")
+            val = entry.get("flow_usd")
+            if ticker and isinstance(val, int | float):
+                totals_abs[ticker] = totals_abs.get(ticker, 0.0) + abs(float(val))
+    ranked_tickers = sorted(totals_abs.keys(), key=lambda t: (-totals_abs[t], t))
+    top_tickers = ranked_tickers[:6]
+    other_tickers = ranked_tickers[6:]
+
+    day_maps: list[dict[str, float]] = []
+    all_totals: list[int] = []
+    for row in recent_5:
+        mapping: dict[str, float] = {}
+        etf_flows = row.get("etf_flows")
+        if isinstance(etf_flows, list):
+            for entry in etf_flows:
+                if isinstance(entry, dict) and isinstance(entry.get("flow_usd"), int | float):
+                    mapping[str(entry.get("ticker") or "")] = float(entry["flow_usd"])
+        day_maps.append(mapping)
+        total = row.get("flow_usd")
+        all_totals.append(round(float(total)) if isinstance(total, int | float) else 0)
+
+    by_fund: list[dict[str, object]] = [
+        {
+            "ticker": ticker,
+            "issuer": ISSUER_NAMES.get(ticker, ticker),
+            "flows": [round(day_map.get(ticker, 0.0)) for day_map in day_maps],
+        }
+        for ticker in top_tickers
+    ]
+    other_flows = [
+        round(sum(day_map.get(ticker, 0.0) for ticker in other_tickers))
+        for day_map in day_maps
+    ]
+    return (
+        recent_dates,
+        by_fund,
+        {"count": len(other_tickers), "flows": other_flows},
+        {"flows": all_totals},
+    )
 
 
 def _fetch_markdown(url: str) -> str:

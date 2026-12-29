@@ -99,7 +99,7 @@ def base_url(tmp_path_factory: pytest.TempPathFactory) -> Iterator[str]:
     url = f"http://127.0.0.1:{port}"
     try:
         _wait_for_health(url, process, log_path)
-        yield url
+        yield f"{url}/legacy"
     finally:
         process.terminate()
         try:

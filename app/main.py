@@ -55,6 +55,7 @@ from app.runtime import RuntimeMonitor
 from app.scheduler import (
     AI_DATA_WARM_SECONDS,
     EARNINGS_WARM_SECONDS,
+    MARKET_INTEL_WARM_SECONDS,
     ConnectionManager,
     ai_data_warm_loop,
     board_payload_async,
@@ -63,6 +64,7 @@ from app.scheduler import (
     econ_calendar_loop,
     history_refresh_loop,
     hyperliquid_discovery_loop,
+    market_intel_warm_loop,
     news_poll_loop,
     quote_poll_loop,
     sofr_refresh_loop,
@@ -81,14 +83,17 @@ from app.services.component_trends import (
 from app.services.component_trends import store_file as component_trends_store
 from app.services.crypto_etf_flows import CryptoEtfFlowService
 from app.services.daily_board import DailyBoardService
+from app.services.deribit_options import DeribitOptionsService
 from app.services.earnings import EarningsCalendarService, eastern_today, week_start
 from app.services.econ_calendar import EconCalendarService, key_dates_payload
+from app.services.fortuna import FortunaService
 from app.services.fringe import FringeService, parse_fringe_actions
 from app.services.gpu_compute import GPUComputeService
 from app.services.history import HistoryService, bars_payload, find_asset
 from app.services.hyperliquid_discovery import HyperliquidDiscoveryService
 from app.services.key_dates import parse_key_dates
 from app.services.macro import with_macro_group
+from app.services.macro_matrix import MacroMatrixService
 from app.services.market_context import market_context_payload
 from app.services.neocloud_finance import NeocloudFinanceService
 from app.services.news import NewsService
@@ -267,6 +272,14 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         user_agent=settings.sec_user_agent,
     )
     app.state.sofr_service = SOFRService(settings.database_path)
+    app.state.macro_matrix_service = MacroMatrixService(settings.database_path)
+    app.state.deribit_options_service = DeribitOptionsService(settings.database_path)
+    app.state.fortuna_service = FortunaService(
+        settings.database_path,
+        api_key=settings.fortuna_api_key,
+        base_url=settings.fortuna_base_url,
+        cache_seconds=settings.fortuna_cache_seconds,
+    )
     app.state.connection_manager = ConnectionManager()
     hyperliquid = providers.get("hyperliquid")
     app.state.candle_stream_service = (
@@ -286,6 +299,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     app.state.hyperliquid_discovery_task = None
     app.state.sofr_task = None
     app.state.crypto_etf_flows_task = None
+    app.state.market_intel_task = None
     app.state.runtime_monitor = RuntimeMonitor()
     if settings.enable_background_tasks:
         for name, interval in (
@@ -298,6 +312,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             ("hyperliquid_discovery_task", settings.hyperliquid_discovery_seconds),
             ("sofr_task", 900),
             ("crypto_etf_flows_task", settings.crypto_etf_flow_cache_seconds),
+            ("market_intel_task", MARKET_INTEL_WARM_SECONDS),
         ):
             app.state.runtime_monitor.register(name, interval)
         app.state.poll_task = asyncio.create_task(
@@ -328,6 +343,10 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             crypto_etf_flows_loop(app.state),
             name="crypto_etf_flows_loop",
         )
+        app.state.market_intel_task = asyncio.create_task(
+            market_intel_warm_loop(app.state),
+            name="market_intel_warm_loop",
+        )
         for task in (
             app.state.poll_task,
             app.state.history_task,
@@ -338,6 +357,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             app.state.hyperliquid_discovery_task,
             app.state.sofr_task,
             app.state.crypto_etf_flows_task,
+            app.state.market_intel_task,
         ):
             task.add_done_callback(_log_loop_crash)
 
@@ -366,6 +386,8 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             await stop_task(app.state.sofr_task)
         if app.state.crypto_etf_flows_task is not None:
             await stop_task(app.state.crypto_etf_flows_task)
+        if app.state.market_intel_task is not None:
+            await stop_task(app.state.market_intel_task)
         await asyncio.gather(
             *(
                 _close_service(f"{name} provider", partial(providers.get, name))
@@ -391,6 +413,9 @@ _SHUTDOWN_SERVICES = (
     "neocloud_finance_service",
     "gpu_compute_service",
     "sofr_service",
+    "macro_matrix_service",
+    "deribit_options_service",
+    "fortuna_service",
 )
 
 
@@ -542,8 +567,19 @@ def ensure_runtime_database(settings: Settings) -> None:
 
 @app.get("/")
 def index() -> FileResponse:
-    # The HTML must always revalidate: it carries the ?v= cache-busters, so a
+    # The HTML must always revalidate: it carries hashed bundle refs, so a
     # stale cached copy pins old immutable static assets indefinitely.
+    dist_index = STATIC_DIR / "dist" / "index.html"
+    target = dist_index if dist_index.exists() else STATIC_DIR / "index.html"
+    return FileResponse(
+        target,
+        headers={"Cache-Control": "no-cache"},
+    )
+
+
+@app.get("/legacy")
+@app.get("/legacy/")
+def legacy_index() -> FileResponse:
     return FileResponse(
         STATIC_DIR / "index.html",
         headers={"Cache-Control": "no-cache"},

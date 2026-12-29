@@ -8,7 +8,7 @@ from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from threading import Lock
-from typing import SupportsFloat, SupportsIndex, cast
+from typing import Any, SupportsFloat, SupportsIndex, cast
 
 from app.db_schema import initialize_schema
 from app.models import AssetType, Bar, ProviderName, Quote, is_valid_bar
@@ -1974,6 +1974,48 @@ def load_latest_ai_gpu_compute_snapshot(path: Path) -> dict[str, object] | None:
         return None
     payload = json.loads(str(row["payload"]))
     return cast(dict[str, object], payload) if isinstance(payload, dict) else None
+
+
+def save_service_snapshot(
+    path: Path,
+    key: str,
+    payload: dict[str, Any],
+    updated_at: str,
+) -> None:
+    """Persist a JSON snapshot for cold-start fallback across restarts."""
+    init_db(path)
+    encoded = json.dumps(payload, separators=(",", ":"))
+    with _connect(path) as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        conn.execute(
+            """
+            INSERT INTO service_snapshots (key, updated_at, payload)
+            VALUES (?, ?, ?)
+            ON CONFLICT(key) DO UPDATE SET
+                updated_at = excluded.updated_at,
+                payload = excluded.payload
+            """,
+            (key, updated_at, encoded),
+        )
+
+
+def load_service_snapshot(path: Path, key: str) -> tuple[str, dict[str, Any]] | None:
+    """Load a persisted JSON snapshot; returns None when absent or corrupt."""
+    init_db(path)
+    with _connect(path) as conn:
+        row = conn.execute(
+            "SELECT updated_at, payload FROM service_snapshots WHERE key = ?",
+            (key,),
+        ).fetchone()
+    if row is None:
+        return None
+    try:
+        parsed = json.loads(str(row["payload"]))
+    except (ValueError, TypeError):
+        return None
+    if not isinstance(parsed, dict):
+        return None
+    return str(row["updated_at"]), cast(dict[str, Any], parsed)
 
 
 _MD_NOISE = str.maketrans({"#": None, "*": None, "`": None, ">": None, "|": None, "_": None})

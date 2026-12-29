@@ -1,0 +1,70 @@
+.dockview-theme-paper {
+  --dv-paneview-active-outline-color: var(--rule-strong);
+  --dv-tabs-and-actions-container-font-size: 11px;
+  --dv-tabs-and-actions-container-height: 26px;
+  --dv-drag-over-background-color: var(--pos-bg);
+  --dv-drag-over-border-color: var(--pos);
+  --dv-tabs-container-scrollbar-color: var(--rule);
+  --dv-icon-hover-background-color: var(--bg-hover);
+  --dv-floating-box-shadow: var(--shadow-float);
+  --dv-overlay-z-index: 900;
+
+  --dv-group-view-background-color: var(--bg-paper);
+  --dv-tabs-and-actions-container-background-color: var(--bg-subtle);
+  --dv-activegroup-visiblepanel-tab-background-color: var(--chrome-bg);
+  --dv-activegroup-visiblepanel-tab-color: var(--chrome-fg);
+  --dv-activegroup-hiddenpanel-tab-background-color: var(--bg-subtle);
+  --dv-activegroup-hiddenpanel-tab-color: var(--ink-2);
+  --dv-inactivegroup-visiblepanel-tab-background-color: var(--bg-paper);
+  --dv-inactivegroup-visiblepanel-tab-color: var(--ink);
+  --dv-inactivegroup-hiddenpanel-tab-background-color: var(--bg-subtle);
+  --dv-inactivegroup-hiddenpanel-tab-color: var(--ink-3);
+  --dv-tab-divider-color: var(--rule);
+  --dv-separator-border: var(--rule);
+  --dv-sash-color: transparent;
+  --dv-active-sash-color: var(--ink-2);
+  --dv-active-sash-transition-duration: 0.1s;
+  --dv-active-sash-transition-delay: 0.05s;
+}
+
+.dockview-theme-paper .dv-groupview {
+  border: 1px solid var(--rule);
+  background: var(--bg-paper);
+}
+
+.dockview-theme-paper .dv-tabs-and-actions-container {
+  border-bottom: 1px solid var(--rule);
+  font-family: var(--font-mono);
+}
+
+.dockview-theme-paper .dv-tab {
+  padding: 0 8px;
+  gap: 6px;
+  border-right: 1px solid var(--rule);
+  font-weight: 500;
+  letter-spacing: 0.01em;
+}
+
+.dockview-theme-paper .dv-tab .dv-default-tab-action {
+  opacity: 0.6;
+}
+
+.dockview-theme-paper .dv-tab .dv-default-tab-action:hover {
+  opacity: 1;
+}
+
+.dockview-theme-paper .dv-resize-container {
+  border: 1px solid var(--rule-strong);
+  box-shadow: var(--shadow-float);
+  background: var(--bg-paper);
+}
+
+.dockview-theme-paper .dv-content-container {
+  background: var(--bg-paper);
+  overflow: hidden;
+}
+
+.dockview-theme-paper .dv-watermark {
+  background: var(--bg-desk);
+  color: var(--ink-3);
+}

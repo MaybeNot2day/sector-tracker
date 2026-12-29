@@ -5,7 +5,7 @@ from datetime import UTC, datetime
 from secrets import randbits
 
 # Version 1 adopts pre-versioned databases without rebuilding their tables.
-SCHEMA_VERSION = 7
+SCHEMA_VERSION = 8
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS latest_quotes (
@@ -221,6 +221,12 @@ CREATE TABLE IF NOT EXISTS sofr_history (
     revision_indicator TEXT NOT NULL DEFAULT '',
     fetched_at TEXT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS service_snapshots (
+    key TEXT PRIMARY KEY,
+    updated_at TEXT NOT NULL,
+    payload TEXT NOT NULL
+);
 """
 # Version 3 adds the neocloud SEC ledger; fresh databases reach it through the
 # same migration step as existing ones.
@@ -332,6 +338,17 @@ def initialize_schema(conn: sqlite3.Connection) -> None:
         _ensure_column(conn, "fringe_ideas", "asset_type", "TEXT")
         _add_interval_bar_revisions(conn)
         conn.execute("PRAGMA user_version = 7")
+    if version < 8:
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS service_snapshots (
+                key TEXT PRIMARY KEY,
+                updated_at TEXT NOT NULL,
+                payload TEXT NOT NULL
+            )
+            """
+        )
+        conn.execute("PRAGMA user_version = 8")
     # Also quarantine corrupt rows introduced outside the provider path. The
     # delete trigger participates in this transaction and invalidates readers.
     _quarantine_invalid_bars(conn)

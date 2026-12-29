@@ -388,3 +388,53 @@ def test_summarize_all_placeholder_rows_stays_empty_instead_of_zero() -> None:
     assert summary["latest_date"] is None
     assert summary["latest_flow_usd"] is None
     assert summary["rows"] == []
+
+
+def test_summarize_builds_z_scores_weekly_series_and_by_fund_table() -> None:
+    rows = parse_farside_table(_fixture("btc.md"))
+    payload = summarize_flow_asset("BTC", "BTC Spot ETFs", rows)
+
+    assert payload["settled_up_to"] == "2026-10-29"
+    summary = cast(dict[str, dict[str, Any]], payload["summary"])
+    assert set(summary.keys()) == {"day", "week", "month"}
+    assert summary["day"]["flow_usd"] == 17_200_000
+    assert summary["week"]["flow_usd"] == 302_900_000
+    assert isinstance(summary["day"]["z_score"], float)
+    assert isinstance(summary["week"]["z_score"], float)
+    # btc.md fixture holds only 15 populated sessions (< 21d month window).
+    assert summary["month"]["z_score"] is None
+    assert summary["month"]["label"] == "Insufficient history"
+
+    # With 35 sessions, rolling 21-day month z-score populates cleanly.
+    synth_rows = [
+        {
+            "date": f"2026-09-{(i % 28) + 1:02d}" if i < 28 else f"2026-10-{i - 27:02d}",
+            "flow_usd": (i + 1) * 1_000_000,
+            "etf_flows": [{"ticker": "IBIT", "flow_usd": (i + 1) * 1_000_000}],
+        }
+        for i in range(35)
+    ]
+    synth_summary = cast(
+        dict[str, dict[str, Any]],
+        summarize_flow_asset("BTC", "BTC Spot ETFs", synth_rows)["summary"],
+    )
+    assert isinstance(synth_summary["month"]["z_score"], float)
+    assert synth_summary["month"]["z_score"] > 1.0
+
+    weekly_series = cast(list[dict[str, Any]], payload["weekly_series"])
+    assert weekly_series
+    assert len(weekly_series) <= 75
+    assert "cumulative_usd" in weekly_series[-1]
+
+    recent_dates = cast(list[str], payload["recent_dates"])
+    assert len(recent_dates) == 5
+    assert recent_dates[-1] == "2026-10-29"
+
+    by_fund = cast(list[dict[str, Any]], payload["by_fund"])
+    assert len(by_fund) == 6
+    assert any(row["ticker"] == "IBIT" and row["issuer"] == "BlackRock" for row in by_fund)
+    other_funds = cast(dict[str, Any], payload["other_funds"])
+    all_funds = cast(dict[str, Any], payload["all_funds"])
+    assert len(other_funds["flows"]) == 5
+    assert len(all_funds["flows"]) == 5
+    assert all_funds["flows"][-1] == 17_200_000

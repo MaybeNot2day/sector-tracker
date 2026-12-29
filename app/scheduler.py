@@ -31,11 +31,14 @@ def _ui_version() -> str:
     deploy and reload itself instead of running weeks-old code against
     fresh data.
     """
-    try:
-        index = Path(__file__).resolve().parent / "static" / "index.html"
-        return hashlib.sha256(index.read_bytes()).hexdigest()[:12]
-    except OSError:  # pragma: no cover - the static bundle always ships
-        return ""
+    static_dir = Path(__file__).resolve().parent / "static"
+    for candidate in (static_dir / "dist" / "index.html", static_dir / "index.html"):
+        try:
+            if candidate.exists():
+                return hashlib.sha256(candidate.read_bytes()).hexdigest()[:12]
+        except OSError:  # pragma: no cover - static bundle ships with app
+            continue
+    return ""
 
 
 UI_VERSION = _ui_version()
@@ -250,6 +253,35 @@ async def crypto_etf_flows_loop(app_state: Any) -> None:
         except Exception:
             logger.exception("crypto ETF flows refresh cycle failed")
         await asyncio.sleep(app_state.settings.crypto_etf_flow_cache_seconds)
+
+
+MARKET_INTEL_WARM_SECONDS = 300
+
+
+async def market_intel_warm_loop(app_state: Any) -> None:
+    """Keep Deribit GEX, Macro Matrix, and optional Fortuna caches warm."""
+    await asyncio.sleep(12)
+    while True:
+        try:
+            with polling_cycle(app_state, "market_intel_task"):
+                deribit = getattr(app_state, "deribit_options_service", None)
+                if deribit is not None:
+                    await asyncio.gather(
+                        deribit.get_options("BTC"),
+                        deribit.get_options("ETH"),
+                        return_exceptions=True,
+                    )
+                macro = getattr(app_state, "macro_matrix_service", None)
+                if macro is not None:
+                    await macro.get_matrix()
+                fortuna = getattr(app_state, "fortuna_service", None)
+                if fortuna is not None and getattr(fortuna, "configured", False):
+                    await fortuna.get_overview("24h")
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            logger.exception("market intel warm cycle failed")
+        await asyncio.sleep(MARKET_INTEL_WARM_SECONDS)
 
 
 async def news_poll_loop(app_state: Any) -> None:

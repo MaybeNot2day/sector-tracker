@@ -57,6 +57,9 @@ class Settings(BaseSettings):
         "StablewatchNews,cookiesreads,real_DonaldJTrump,ahboyashreads,thekobeissiletter"
     )
     news_poll_seconds: int = Field(default=15, ge=5)
+    fortuna_api_key: str = ""
+    fortuna_base_url: str = "https://social-api.fortuna.cc"
+    fortuna_cache_seconds: int = Field(default=600, ge=60, le=86_400)
     enable_background_tasks: bool = True
 
     @field_validator("watchlist_path", mode="before")

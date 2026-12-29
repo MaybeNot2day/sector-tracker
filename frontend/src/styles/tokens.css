@@ -1,0 +1,126 @@
+:root,
+[data-theme="paper"] {
+  --bg-desk: #e9e4d8;
+  --bg-paper: #f9f7f2;
+  --bg-subtle: #f1ede4;
+  --bg-hover: #eae4d7;
+  --bg-elevated: #fdfcf9;
+
+  --ink: #171614;
+  --ink-2: #524d45;
+  --ink-3: #837c70;
+
+  --rule: #d6d0c4;
+  --rule-soft: #e6e0d4;
+  --rule-strong: #171614;
+
+  --chrome-bg: #171614;
+  --chrome-fg: #f8f6f0;
+  --chrome-muted: #b3aca0;
+
+  --pos: #1f5f8b;
+  --pos-bg: rgba(31, 95, 139, 0.11);
+  --pos-bar: #3d759c;
+  --neg: #a63232;
+  --neg-bg: rgba(166, 50, 50, 0.11);
+  --neg-bar: #b24b4b;
+  --warn: #9c6a1c;
+  --warn-bg: rgba(156, 106, 28, 0.13);
+  --bar-neutral: rgba(23, 22, 20, 0.13);
+  --band-mid: rgba(23, 22, 20, 0.08);
+  --band-pos-soft: rgba(31, 95, 139, 0.16);
+  --band-pos-deep: rgba(31, 95, 139, 0.30);
+  --band-neg-soft: rgba(166, 50, 50, 0.16);
+  --band-neg-deep: rgba(166, 50, 50, 0.30);
+
+  --shadow-float: 0 12px 32px rgba(23, 22, 20, 0.18), 0 1px 0 rgba(23, 22, 20, 0.08);
+  --shadow-pop: 0 8px 24px rgba(23, 22, 20, 0.16);
+
+  --font-mono: "IBM Plex Mono", "Geist Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+  --font-sans: "Geist", "IBM Plex Sans", -apple-system, BlinkMacSystemFont, sans-serif;
+
+  --chart-grid: #e8e2d6;
+  --chart-text: #524d45;
+  --chart-up: #1f5f8b;
+  --chart-down: #a63232;
+  --chart-bg: #f9f7f2;
+  --chart-crosshair: #837c70;
+}
+
+[data-theme="dark"] {
+  --bg-desk: #0f1012;
+  --bg-paper: #17181b;
+  --bg-subtle: #1f2126;
+  --bg-hover: #262930;
+  --bg-elevated: #1c1e22;
+
+  --ink: #ebe7de;
+  --ink-2: #a9a296;
+  --ink-3: #787268;
+
+  --rule: #32353c;
+  --rule-soft: #262930;
+  --rule-strong: #ebe7de;
+
+  --chrome-bg: #0b0c0e;
+  --chrome-fg: #f4f1ea;
+  --chrome-muted: #938c80;
+
+  --pos: #5c9fd1;
+  --pos-bg: rgba(92, 159, 209, 0.16);
+  --pos-bar: #4f8fbe;
+  --neg: #d96b6b;
+  --neg-bg: rgba(217, 107, 107, 0.16);
+  --neg-bar: #c95f5f;
+  --warn: #d49f46;
+  --warn-bg: rgba(212, 159, 70, 0.16);
+  --bar-neutral: rgba(235, 231, 222, 0.14);
+  --band-mid: rgba(235, 231, 222, 0.08);
+  --band-pos-soft: rgba(92, 159, 209, 0.22);
+  --band-pos-deep: rgba(92, 159, 209, 0.38);
+  --band-neg-soft: rgba(217, 107, 107, 0.22);
+  --band-neg-deep: rgba(217, 107, 107, 0.38);
+
+  --shadow-float: 0 14px 36px rgba(0, 0, 0, 0.55);
+  --shadow-pop: 0 10px 28px rgba(0, 0, 0, 0.5);
+
+  --chart-grid: #25282e;
+  --chart-text: #a9a296;
+  --chart-up: #5c9fd1;
+  --chart-down: #d96b6b;
+  --chart-bg: #17181b;
+  --chart-crosshair: #787268;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#root {
+  margin: 0;
+  padding: 0;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background: var(--bg-desk);
+  color: var(--ink);
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  line-height: 1.35;
+  -webkit-font-smoothing: antialiased;
+}
+
+button,
+input,
+select {
+  font-family: inherit;
+  font-size: inherit;
+  color: inherit;
+}
+
+::selection {
+  background: var(--pos-bg);
+  color: var(--ink);
+}
