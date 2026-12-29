@@ -658,3 +658,46 @@ def test_route_rejects_malformed_start(earnings_app_state: RecordingService) -> 
     assert response.status_code == 422
     assert response.json()["detail"] == "start_invalid"
     assert earnings_app_state.calls == []
+
+
+def test_route_rejects_out_of_range_start(earnings_app_state: RecordingService) -> None:
+    response = TestClient(app).get("/api/earnings", params={"start": "2099-01-01"})
+
+    assert response.status_code == 422
+    assert response.json()["detail"] == "start_out_of_range"
+    assert earnings_app_state.calls == []
+
+
+@pytest.mark.asyncio
+async def test_get_week_does_not_mutate_cached_day_rows() -> None:
+    from app.services.earnings import EarningsCalendarService
+
+    service = EarningsCalendarService()
+    day = date(2026, 8, 17)
+    base_row = {
+        "symbol": "AAA",
+        "name": "Acme",
+        "eps_forecast": None,
+        "session": "bmo",
+        "market_cap": 100.0,
+        "estimates": 5,
+    }
+    service._day_cache[day.isoformat()] = (1e12, [base_row])
+
+    async def no_times(entries: list[tuple[date, str, str]]) -> dict[tuple[str, str], str | None]:
+        return {}
+
+    async def no_surprises(symbols: list[str]) -> dict[str, list[bool | None]]:
+        return {}
+
+    service._release_times = no_times  # type: ignore[method-assign]
+    service._surprise_histories = no_surprises  # type: ignore[method-assign]
+
+    first = await service.get_week(day, {"AAA"})
+    second = await service.get_week(day, set())
+
+    first_row = first["days"][0]["reports"][0]  # type: ignore[index]
+    second_row = second["days"][0]["reports"][0]  # type: ignore[index]
+    assert first_row["held"] is True
+    assert second_row["held"] is False
+    assert "held" not in base_row

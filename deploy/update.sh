@@ -10,11 +10,12 @@ flock -n 9 || exit 0
 APP_DIR="${APP_DIR:-/opt/sector-tracker}"
 APP_USER="${APP_USER:-board}"
 PORT="${PORT:-8787}"
+DEPLOY_BRANCH="${DEPLOY_BRANCH:-main}"
 # Written only after pip + restart succeed; comparing against HEAD would wedge
 # forever if a deploy died after `git reset` had already advanced HEAD.
 MARKER="$APP_DIR/.deployed-rev"
 
-run() { sudo -u "$APP_USER" "$@"; }
+run() { (cd "$APP_DIR" && sudo -u "$APP_USER" "$@"); }
 
 health_check() {
   local allow_legacy="${1:-false}" response status
@@ -23,7 +24,7 @@ health_check() {
     if status="$(curl -sS --max-time 2 -o "$response" -w '%{http_code}' \
       "http://127.0.0.1:$PORT/api/ready")"; then
       if [ "$status" = 200 ] &&
-        python3 -c 'import json,sys; raise SystemExit(json.load(open(sys.argv[1])).get("status") != "ok")' "$response"
+        (cd / && python3 -I -c 'import json,sys; raise SystemExit(json.load(open(sys.argv[1])).get("status") != "ok")' "$response")
       then
         rm -f "$response"
         return 0
@@ -32,7 +33,7 @@ health_check() {
       # may use its old health gate; a present-but-unready endpoint never may.
       if [ "$allow_legacy" = true ] && [ "$status" = 404 ] &&
         curl -fsS --max-time 2 "http://127.0.0.1:$PORT/api/health" |
-          python3 -c 'import json,sys; raise SystemExit(json.load(sys.stdin).get("status") != "ok")'
+          (cd / && python3 -I -c 'import json,sys; raise SystemExit(json.load(sys.stdin).get("status") != "ok")')
       then
         rm -f "$response"
         return 0
@@ -51,8 +52,8 @@ deploy_revision() {
     systemctl restart sector-tracker.service
 }
 
-cd "$APP_DIR"
-run git fetch --quiet origin main
+cd /
+run git fetch --quiet origin "$DEPLOY_BRANCH"
 DEPLOYED="$(cat "$MARKER" 2>/dev/null || true)"
 if [ -z "$DEPLOYED" ]; then
   # Legacy installs without a marker must prove their current revision ready
@@ -79,7 +80,7 @@ if [ -f "$APP_DIR/.env" ]; then
     run mv "$env_tmp" "$APP_DIR/.env"
   fi
 fi
-REMOTE="$(run git rev-parse origin/main)"
+REMOTE="$(run git rev-parse "origin/$DEPLOY_BRANCH")"
 [ "$DEPLOYED" = "$REMOTE" ] && exit 0
 
 echo "Deploying $REMOTE (was ${DEPLOYED:-unknown})"

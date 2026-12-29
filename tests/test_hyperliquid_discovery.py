@@ -152,3 +152,34 @@ def test_groups_endpoint_keeps_auto_groups_read_only(tmp_path: Path) -> None:
                 setattr(app.state, name, saved[name])
             elif hasattr(app.state, name):
                 delattr(app.state, name)
+
+
+def test_reserved_auto_group_names_cannot_be_created_or_collide_quotes(
+    tmp_path: Path,
+) -> None:
+    from datetime import UTC, datetime
+
+    from app.models import Quote
+    from app.services.quotes import grouped_quotes_payload
+
+    service = HyperliquidDiscoveryService(tmp_path / "board.sqlite3")
+    base = [GroupConfig(name=CRYPTO_GROUP_NAME, assets=[AssetConfig("ABC", "equity", "yahoo")])]
+    merged = service.merge_groups(base)
+    assert [group.name for group in merged] == [CRYPTO_GROUP_NAME]
+
+    payload = grouped_quotes_payload(
+        base,
+        {
+            CRYPTO_GROUP_NAME: [
+                Quote.from_last_and_prev_close(
+                    symbol="XYZ",
+                    asset_type="crypto_perp",
+                    provider="hyperliquid",
+                    last=5.0,
+                    previous_close=5.0,
+                    timestamp=datetime.now(UTC),
+                )
+            ]
+        },
+    )
+    assert payload["groups"][0]["assets"] == []  # type: ignore[index]

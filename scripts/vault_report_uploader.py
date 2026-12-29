@@ -307,6 +307,33 @@ def _is_secure_board_url(base_url: str) -> bool:
     )
 
 
+class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Refuse redirects on authenticated requests so X-Edit-Token cannot leak."""
+
+    def redirect_request(
+        self,
+        req: urllib.request.Request,
+        fp: Any,
+        code: int,
+        msg: str,
+        headers: http.client.HTTPMessage,
+        newurl: str,
+    ) -> urllib.request.Request | None:
+        raise urllib.error.HTTPError(
+            req.full_url,
+            code,
+            "redirects are disallowed for authenticated board requests",
+            headers,
+            fp,
+        )
+
+
+def open_board_request(request: urllib.request.Request, *, timeout: float) -> Any:
+    """Execute a board HTTP request without following redirects."""
+    opener = urllib.request.build_opener(_NoRedirectHandler())
+    return opener.open(request, timeout=timeout)
+
+
 def post_report(base_url: str, token: str, title: str, date_text: str, body: str) -> dict[str, Any]:
     if not _is_secure_board_url(base_url):
         raise ValueError("BOARD_URL must use HTTPS (HTTP is allowed only for localhost)")
@@ -317,7 +344,7 @@ def post_report(base_url: str, token: str, title: str, date_text: str, body: str
         headers={"Content-Type": "application/json", "X-Edit-Token": token},
         method="POST",
     )
-    with urllib.request.urlopen(request, timeout=REQUEST_TIMEOUT) as response:  # nosec B310
+    with open_board_request(request, timeout=REQUEST_TIMEOUT) as response:
         return cast(dict[str, Any], json.loads(response.read().decode("utf-8")))
 
 

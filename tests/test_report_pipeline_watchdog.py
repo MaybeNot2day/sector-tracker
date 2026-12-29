@@ -291,9 +291,9 @@ def test_dashboard_fetch_uses_machine_read_credentials(monkeypatch: pytest.Monke
 
     monkeypatch.setattr(watchdog, "load_config", lambda: {"EDIT_TOKEN": "machine-secret"})
 
-    def urlopen(request: Any, **kwargs: Any) -> Any:
+    def fake_open(request: Any, *, timeout: float) -> Any:
         assert request.get_header("X-edit-token") == "machine-secret"
         return io.BytesIO(b'{"reports": []}')
 
-    monkeypatch.setattr(watchdog.urllib.request, "urlopen", urlopen)
+    monkeypatch.setattr(watchdog, "open_board_request", fake_open)
     assert watchdog._get_json("https://board.test/api/reports") == {"reports": []}

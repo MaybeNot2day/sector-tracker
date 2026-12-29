@@ -82,3 +82,67 @@ def test_weekend_writes_no_snapshot(
     _service(database)._maybe_snapshot(_overview(weekend.isoformat()))
 
     assert db.load_board_snapshots(database, limit=10) == []
+
+
+def test_us_holidays_and_early_closes() -> None:
+    from datetime import date
+
+    from app.calendar_windows import is_us_trading_day, us_session_close_at
+
+    assert is_us_trading_day(date(2026, 12, 25)) is False
+    assert is_us_trading_day(date(2026, 4, 3)) is False  # Good Friday 2026
+    assert is_us_trading_day(date(2026, 12, 24)) is True
+    assert us_session_close_at(date(2026, 12, 24)).hour == 13
+    assert us_session_close_at(date(2026, 12, 23)).hour == 16
+
+
+def test_snapshot_payload_records_formula_vix_benchmarks_macro_and_crypto_breadth() -> None:
+    from app.services.daily_board import SNAPSHOT_FORMULA_VERSION, _snapshot_payload
+
+    overview: dict[str, object] = {
+        "as_of": _FRIDAY.isoformat(),
+        "regime": {"label": "RISK-ON / BROAD", "tone": "risk_on", "vix": {"level": 14.2}},
+        "universe": {"total": 5, "quoted": 5, "advance_pct": 80.0},
+        "benchmarks": [
+            {
+                "symbol": "SPY",
+                "name": "S&P 500",
+                "last": 580.0,
+                "change_1d": 1.1,
+                "change_5d": 2.4,
+                "above_50dma": True,
+                "above_200dma": True,
+                "extra": "ignored",
+            }
+        ],
+        "themes": [{"name": "AI", "score": 88, "change_1d": 2.0, "change_5d": 5.0}],
+    }
+    macro = [
+        {
+            "symbol": "^VIX",
+            "label": "VIX",
+            "last": 14.2,
+            "change_abs": -0.5,
+            "change_pct": -3.4,
+            "is_stale": False,
+        }
+    ]
+    breadth: dict[str, object] = {"total": 100, "quoted": 100, "advance_pct": 62.0}
+
+    payload = _snapshot_payload(overview, macro=macro, crypto_breadth=breadth)
+
+    assert payload["formula_version"] == SNAPSHOT_FORMULA_VERSION
+    assert payload["vix"] == {"level": 14.2}
+    assert payload["benchmarks"] == [
+        {
+            "symbol": "SPY",
+            "name": "S&P 500",
+            "last": 580.0,
+            "change_1d": 1.1,
+            "change_5d": 2.4,
+            "above_50dma": True,
+            "above_200dma": True,
+        }
+    ]
+    assert payload["macro"] == macro
+    assert payload["crypto_breadth"] == breadth

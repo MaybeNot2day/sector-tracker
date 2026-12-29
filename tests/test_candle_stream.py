@@ -368,3 +368,46 @@ async def test_full_client_queue_drops_oldest_frame(monkeypatch: pytest.MonkeyPa
     assert closes == [80002.0, 80003.0]  # the newest candle state survives
 
     await service.aclose()
+
+
+@pytest.mark.asyncio
+async def test_colliding_symbols_across_markets_do_not_cross_route() -> None:
+    provider = provider_with_markets()
+    provider._crypto = {"ABC": {"coin": "ABC", "display": "ABC", "last": 10.0}}
+    provider._tradfi = {"ABC": {"coin": "xyz:ABC", "display": "ABC", "last": 200.0}}
+    connector = FakeConnector()
+    service = CandleStreamService(provider, connector=connector)
+
+    crypto_q = await service.subscribe("ABC", "1m", "crypto_perp")
+    equity_q = await service.subscribe("ABC", "1m", "equity")
+    assert crypto_q is not None and equity_q is not None
+    await settled()
+    upstream = connector.connections[0]
+
+    upstream.publish("ABC", "1m", 11.0)
+    upstream.publish("xyz:ABC", "1m", 205.0)
+    await settled()
+
+    crypto_frame = json.loads(crypto_q.get_nowait())
+    equity_frame = json.loads(equity_q.get_nowait())
+    assert crypto_frame["bar"]["close"] == 11.0
+    assert equity_frame["bar"]["close"] == 205.0
+    assert crypto_q.empty()
+    assert equity_q.empty()
+
+    await service.aclose()
+
+
+def test_candle_bar_rejects_incoherent_ohlc() -> None:
+    assert (
+        _candle_bar(
+            {"t": 1788452160000, "o": "20", "h": "10", "l": "12", "c": "15", "v": "1"}
+        )
+        is None
+    )
+    assert (
+        _candle_bar(
+            {"t": 1788452160000, "o": "10", "h": "12", "l": "9", "c": "11", "v": "-1"}
+        )
+        is None
+    )

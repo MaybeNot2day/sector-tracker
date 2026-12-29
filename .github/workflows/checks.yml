@@ -26,6 +26,33 @@ jobs:
       - run: uv run --no-sync mypy app
       - run: uv run --no-sync pytest -q -m 'not e2e'
       - run: for script in deploy/*.sh scripts/*.sh; do bash -n "$script"; done
+      - name: Verify requirements.txt matches uv.lock
+        run: |
+          diff -u \
+            <(grep -v '^#' requirements.txt) \
+            <(uv export --frozen --no-dev --no-emit-project | grep -v '^#')
+      - name: Verify committed minified static twins match source hashes
+        run: |
+          python3 - <<'PY'
+          import hashlib
+          from pathlib import Path
+
+          pairs = [
+              ("app/static/app.js", "app/static/app.min.js"),
+              ("app/static/formatting.js", "app/static/formatting.min.js"),
+              ("app/static/animations.js", "app/static/animations.min.js"),
+              ("app/static/quote-freshness.js", "app/static/quote-freshness.min.js"),
+              ("app/static/charts.js", "app/static/charts.min.js"),
+              ("app/static/styles.css", "app/static/styles.min.css"),
+          ]
+          for src, out in pairs:
+              digest = hashlib.sha256(Path(src).read_bytes()).hexdigest()
+              header = Path(out).read_text(encoding="utf-8").splitlines()[0]
+              expected = f"/*src={digest}*/"
+              if header != expected:
+                  raise SystemExit(f"stale minified asset: {out} (expected {expected}, got {header})")
+          print("All minified static twins match source SHA-256.")
+          PY
 
   browser:
     runs-on: ubuntu-latest

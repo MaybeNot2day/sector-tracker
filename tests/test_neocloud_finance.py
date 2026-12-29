@@ -1006,3 +1006,68 @@ def test_balance_sheet_lagging_the_sector_is_flagged() -> None:
 
     stale = {row["key"]: row["stale"] for row in cast(list[dict[str, Any]], payload["companies"])}
     assert stale == {"CRWV": {}, "NBIS": {"cash": "2025-12-31", "debt": "2025-12-31"}}
+
+
+def test_maturity_wall_excludes_past_reported_fiscal_years() -> None:
+    schedule = {
+        "as_of": "2024-06-30",
+        "form": "10-Q",
+        "url": "https://sec.test/doc",
+        "fiscal_year_end": "--12-31",
+        "buckets": [
+            {"offset": 0, "year": 2024, "open": False, "amount": 10e6},
+            {"offset": 2, "year": 2026, "open": False, "amount": 20e6},
+        ],
+    }
+    payload = compose_payload(
+        (NeocloudCompany("CRWV", "CoreWeave", "GPU cloud", 1, True),),
+        {},
+        [],
+        {"CRWV": schedule},
+        today=date(2026, 1, 1),
+    )
+    debt = cast(dict[str, Any], payload["debt"])
+    (debt_company,) = cast(list[dict[str, Any]], debt["companies"])
+    assert debt_company["key"] == "CRWV"
+    assert debt_company["next_maturity"] == "2026"
+    assert debt_company["due_through"] == 20e6
+
+
+def test_parse_debt_schedule_merges_missing_dimensional_buckets() -> None:
+    from app.services.neocloud_finance import parse_reported_schedule
+
+    xml = b"""
+    <xbrli:xbrl xmlns:xbrli="http://www.xbrl.org/2003/instance"
+                xmlns:xbrldi="http://xbrl.org/2006/xbrldi"
+                xmlns:dei="http://xbrl.sec.gov/dei/2023"
+                xmlns:us-gaap="http://fasb.org/us-gaap/2023">
+      <xbrli:unit id="usd"><xbrli:measure>iso4217:USD</xbrli:measure></xbrli:unit>
+      <xbrli:context id="c0">
+        <xbrli:period><xbrli:instant>2025-12-31</xbrli:instant></xbrli:period>
+      </xbrli:context>
+      <xbrli:context id="c_dim">
+        <xbrli:period><xbrli:instant>2025-12-31</xbrli:instant></xbrli:period>
+        <xbrli:entity>
+          <xbrli:segment>
+            <xbrldi:explicitMember
+                dimension="us-gaap:LongtermDebtTypeAxis"
+            >us-gaap:SeniorNotesMember</xbrldi:explicitMember>
+          </xbrli:segment>
+        </xbrli:entity>
+      </xbrli:context>
+      <dei:DocumentPeriodEndDate contextRef="c0">2025-12-31</dei:DocumentPeriodEndDate>
+      <dei:CurrentFiscalYearEndDate contextRef="c0">--12-31</dei:CurrentFiscalYearEndDate>
+      <us-gaap:LongTermDebtMaturitiesRepaymentsOfPrincipalInNextTwelveMonths
+          contextRef="c0" unitRef="usd"
+      >100</us-gaap:LongTermDebtMaturitiesRepaymentsOfPrincipalInNextTwelveMonths>
+      <us-gaap:LongTermDebtMaturitiesRepaymentsOfPrincipalInYearTwo
+          contextRef="c_dim" unitRef="usd"
+      >250</us-gaap:LongTermDebtMaturitiesRepaymentsOfPrincipalInYearTwo>
+    </xbrli:xbrl>
+    """
+    parsed = parse_reported_schedule(xml)
+    assert parsed["incomplete"] is True
+    assert [(b["year"], b["amount"]) for b in cast(list[dict[str, Any]], parsed["buckets"])] == [
+        (2026, 100.0),
+        (2027, 250.0),
+    ]

@@ -1363,3 +1363,124 @@ def test_close_at_market_requires_token_and_a_price(
     assert blind.status_code == 503
     (still_open,) = client.get("/api/fringe").json()["open"]
     assert still_open["id"] == idea["id"]
+
+
+def test_repeat_and_same_day_edited_report_never_reopens_closed_position(
+    configure_app: Callable[..., Path],
+) -> None:
+    yahoo = ScriptedYahoo({"AMD": 500.0})
+    configure_app({"yahoo": yahoo})
+    client = TestClient(app)
+    body = "## Fringe Corner\n- OPEN LONG AMD — rack thesis [stop: $450] [target: $580]\n"
+    client.post("/api/reports", json={"title": "Fringe Corner", "date": "2026-07-23", "body": body})
+    (idea,) = client.get("/api/fringe").json()["open"]
+    close_res = client.post(f"/api/fringe/{idea['id']}/close", json={"reason": "auto-stop"})
+    assert close_res.status_code == 200
+
+    # Identical repeat ingest must not reopen the closed position.
+    client.post("/api/reports", json={"title": "Fringe Corner", "date": "2026-07-23", "body": body})
+    assert client.get("/api/fringe").json()["open"] == []
+
+    # Same-day edited report with same OPEN bullet must not reopen either.
+    edited = body + "\nExtra note\n"
+    client.post(
+        "/api/reports", json={"title": "Fringe Corner", "date": "2026-07-23", "body": edited}
+    )
+    assert client.get("/api/fringe").json()["open"] == []
+
+
+def test_fringe_rejects_stale_quotes_and_bypasses_cache_on_close(
+    configure_app: Callable[..., Path],
+) -> None:
+    from app.models import Quote
+
+    class StaleToggleProvider(QuoteProvider):
+        name = "yahoo"
+
+        def __init__(self) -> None:
+            self.price = 100.0
+            self.is_stale = False
+
+        async def get_quotes(self, assets: list[AssetConfig]) -> list[Quote]:
+            return [
+                Quote.from_last_and_prev_close(
+                    symbol=asset.symbol,
+                    asset_type=asset.type,
+                    provider="yahoo",
+                    last=self.price,
+                    previous_close=self.price,
+                    timestamp=datetime.now(UTC),
+                    is_stale=self.is_stale,
+                )
+                for asset in assets
+            ]
+
+        async def get_history(
+            self, asset: AssetConfig, *, interval: str, range_: str
+        ) -> list[Bar]:
+            return []
+
+    provider = StaleToggleProvider()
+    configure_app({"yahoo": provider})
+    client = TestClient(app)
+    client.post(
+        "/api/reports",
+        json={
+            "title": "Fringe Corner",
+            "date": "2026-07-23",
+            "body": "## Fringe Corner\n- OPEN LONG AMD — thesis [stop: $90] [target: $130]\n",
+        },
+    )
+    (idea,) = client.get("/api/fringe").json()["open"]
+    assert idea["entry_price"] == 100.0
+
+    # Stale mark must be refused on close even with a positive last price.
+    provider.is_stale = True
+    provider.price = 123.0
+    app.state.fringe_service.QUOTE_TTL_SECONDS = 60.0
+    assert (
+        client.post(f"/api/fringe/{idea['id']}/close", json={"reason": "auto-stop"}).status_code
+        == 503
+    )
+
+    # Fresh mark must bypass the 60s quote cache (100.0) and close at 88.0.
+    provider.is_stale = False
+    provider.price = 88.0
+    res = client.post(f"/api/fringe/{idea['id']}/close", json={"reason": "auto-stop"})
+    assert res.status_code == 200
+    assert res.json()["closed"]["exit_price"] == 88.0
+
+
+def test_parse_fringe_actions_ignores_fenced_code_blocks_and_frontmatter() -> None:
+    body = (
+        "---\n"
+        "title: Fringe Corner\n"
+        "---\n"
+        "## Fringe Corner\n"
+        "```markdown\n"
+        "- CLOSE LONG ABC: example\n"
+        "```\n"
+        "~~~\n"
+        "- OPEN LONG XYZ — example\n"
+        "~~~\n"
+    )
+    assert parse_fringe_actions(body) == []
+
+
+def test_fringe_pins_asset_identity_after_first_stamp(
+    configure_app: Callable[..., Path],
+) -> None:
+    yahoo = ScriptedYahoo({"ROBO": 50.0})
+    path = configure_app({"yahoo": yahoo})
+    client = TestClient(app)
+    client.post(
+        "/api/reports",
+        json={
+            "title": "Fringe Corner",
+            "date": "2026-07-23",
+            "body": "## Fringe Corner\n- OPEN LONG ROBO — robotics ETF thesis\n",
+        },
+    )
+    (idea,) = client.get("/api/fringe").json()["open"]
+    assert idea["entry_price"] == 50.0
+    assert db.load_fringe_asset_identity(path, "ROBO") == ("yahoo", "equity")

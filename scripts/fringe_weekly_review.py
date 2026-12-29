@@ -32,7 +32,7 @@ from fringe_stats_notepad import (
     mode_labels,
     signed_usd,
 )
-from vault_report_uploader import _is_secure_board_url, load_config
+from vault_report_uploader import _is_secure_board_url, load_config, open_board_request
 
 DEFAULT_VAULT_DIR = Path.home() / "hermes-research"
 REPORT_TITLE = "Fringe Weekly Review"
@@ -131,7 +131,7 @@ def post_report(base_url: str, token: str, date_text: str, body: str) -> int:
         method="POST",
         headers={"Content-Type": "application/json", "X-Edit-Token": token},
     )
-    with urllib.request.urlopen(request, timeout=REQUEST_TIMEOUT) as response:  # nosec B310
+    with open_board_request(request, timeout=REQUEST_TIMEOUT) as response:
         return int(response.status)
 
 

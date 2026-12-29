@@ -56,7 +56,7 @@ SECTOR_LAG_DAYS = 135
 MIN_DEAL_AMOUNT = 1_000_000
 # Bump when filing parsing changes so stored filings and schedules are
 # reviewed again.
-PARSER_VERSION = 4
+PARSER_VERSION = 5
 # Collateral and security language sits in the first pages of the terms.
 DEBT_TERMS_CHARS = 6000
 
@@ -984,21 +984,46 @@ def parse_reported_schedule(instance: bytes) -> dict[str, object]:
         else 0
     )
     groups: dict[tuple[str, str], dict[tuple[int, bool], float]] = defaultdict(dict)
+    incomplete = False
     for group, bucket, value in entries:
         offset, is_open = _schedule_offset(bucket)
-        groups[group].setdefault((offset - shift, is_open), value)
-    if ("", "") in groups:
-        chosen = [groups[("", "")]]
-    else:
-        chosen_axis = next(
-            (name for name in _SCHEDULE_AXES if any(group[0] == name for group in groups)), None
-        )
-        chosen = [values for (axis_name, _), values in groups.items() if axis_name == chosen_axis]
+        key = (offset - shift, is_open)
+        existing = groups[group].get(key)
+        if existing is not None and abs(existing - value) > max(1.0, abs(existing) * 1e-6):
+            incomplete = True
+            continue
+        groups[group].setdefault(key, value)
+    axis_totals: dict[str, dict[tuple[int, bool], float]] = {}
+    for axis_name in _SCHEDULE_AXES:
+        axis_groups = [
+            values for (g_axis, _), values in groups.items() if g_axis == axis_name
+        ]
+        if not axis_groups:
+            continue
+        merged_axis: dict[tuple[int, bool], float] = defaultdict(float)
+        for values in axis_groups:
+            for key, value in values.items():
+                merged_axis[key] += value
+        axis_totals[axis_name] = dict(merged_axis)
     totals: dict[tuple[int, bool], float] = defaultdict(float)
-    for values in chosen:
-        for key, value in values.items():
-            totals[key] += value
-    return {
+    if ("", "") in groups:
+        totals.update(groups[("", "")])
+        missing_best: dict[tuple[int, bool], float] = {}
+        for axis_name in _SCHEDULE_AXES:
+            candidate = axis_totals.get(axis_name)
+            if not candidate:
+                continue
+            extra = {k: v for k, v in candidate.items() if k not in totals}
+            if len(extra) > len(missing_best):
+                missing_best = extra
+        if missing_best:
+            totals.update(missing_best)
+            incomplete = True
+    else:
+        chosen_axis = next((name for name in _SCHEDULE_AXES if name in axis_totals), None)
+        if chosen_axis is not None:
+            totals.update(axis_totals[chosen_axis])
+    result: dict[str, object] = {
         "as_of": balance_date.isoformat(),
         "fiscal_year_end": fiscal_year_end,
         "buckets": [
@@ -1007,6 +1032,9 @@ def parse_reported_schedule(instance: bytes) -> dict[str, object]:
             if amount
         ],
     }
+    if incomplete:
+        result["incomplete"] = True
+    return result
 
 
 def _schedule_offset(bucket: str) -> tuple[int, bool]:
@@ -1714,11 +1742,14 @@ def _debt_profile(
         after_report: list[tuple[dict[str, object], float, str | None]] = []
         if reported and schedule is not None:
             as_of = str(schedule["as_of"])
+            current_fy = _fiscal_base_year(today, fiscal_year_end)
             before = [row for row in rows if str(row[0]["date"]) <= as_of]
             after_report = [row for row in rows if str(row[0]["date"]) > as_of]
             for bucket in buckets:
                 year, amount = int(bucket["year"]), float(bucket["amount"])
                 if not bucket["open"]:
+                    if year < current_fy:
+                        continue
                     wall[year]["reported"] += amount
                     continue
                 profile: dict[int, float] = defaultdict(float)
@@ -1727,10 +1758,12 @@ def _debt_profile(
                 for event, face, maturity in before:
                     for paid_on, paid in _deal_payments(event, face, maturity, today):
                         if paid_on > opens:
-                            profile[_fiscal_base_year(paid_on, fiscal_year_end)] += paid
+                            paid_fy = _fiscal_base_year(paid_on, fiscal_year_end)
+                            if paid_fy >= current_fy:
+                                profile[paid_fy] += paid
                 weight = sum(profile.values())
                 if not weight:
-                    unallocated = {"from_year": year, "amount": amount}
+                    unallocated = {"from_year": max(year, current_fy), "amount": amount}
                     continue
                 for paid_year, paid in profile.items():
                     wall[paid_year]["reported_split"] += amount * paid / weight
@@ -1750,7 +1783,7 @@ def _debt_profile(
         tenor_weight = sum(amount for event, amount, _ in dated if event["tenor_years"] is not None)
         upcoming = sorted(dated, key=lambda row: maturity_date(str(row[2])))
         detail = _schedule_detail(schedule) if reported and schedule else None
-        next_due = _next_due(detail, upcoming, after_report, fiscal_year_end)
+        next_due = _next_due(detail, upcoming, after_report, fiscal_year_end, today)
         companies.append(
             {
                 "key": key,
@@ -1824,6 +1857,7 @@ def _next_due(
     upcoming: Sequence[tuple[dict[str, object], float, str | None]],
     after_report: Sequence[tuple[dict[str, object], float, str | None]],
     fiscal_year_end: object,
+    today: date,
 ) -> tuple[str, float, str] | None:
     """Nearest principal due as (label, amount, source).
 
@@ -1836,8 +1870,16 @@ def _next_due(
             return None
         _, amount, maturity = upcoming[0]
         return str(maturity), amount, "deal"
+    current_fy = _fiscal_base_year(today, fiscal_year_end)
     buckets = cast(list[dict[str, Any]], detail["buckets"])
-    first = next((bucket for bucket in buckets if float(bucket["amount"]) > 0), None)
+    first = next(
+        (
+            bucket
+            for bucket in buckets
+            if float(bucket["amount"]) > 0 and int(bucket["year"]) >= current_fy
+        ),
+        None,
+    )
     newer = sorted(
         (row for row in after_report if row[2]), key=lambda row: maturity_date(str(row[2]))
     )

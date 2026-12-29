@@ -582,3 +582,23 @@ def test_options_route_preserves_provider_error_contract(
 
     assert response.status_code == 502
     assert response.json() == {"detail": "marketdata_auth_failed"}
+
+
+@pytest.mark.asyncio
+async def test_expired_expirations_force_refresh_then_return_404() -> None:
+    calls: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(request.url.path)
+        return httpx.Response(200, json={"expirations": ["2001-01-19", "2001-02-16"]})
+
+    client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    service = MarketDataOptionsService("token", client=client)
+    try:
+        with pytest.raises(OptionsDataError) as excinfo:
+            await service.get_snapshot("SPY")
+        assert excinfo.value.code == "options_no_active_expiration"
+        assert excinfo.value.status_code == 404
+        assert calls == ["/v1/options/expirations/SPY/", "/v1/options/expirations/SPY/"]
+    finally:
+        await service.aclose()

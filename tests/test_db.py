@@ -374,3 +374,21 @@ def test_startup_quarantine_invalidates_bar_revision(tmp_path: Path) -> None:
         assert conn.execute("SELECT close, reason FROM invalid_bars").fetchone() == (
             1000.0, "invalid_ohlc"
         )
+
+
+def test_interval_bar_revision_ignores_noop_upserts_and_other_intervals(tmp_path: Path) -> None:
+    database = tmp_path / "board.sqlite3"
+    stamp = datetime(2026, 1, 1, tzinfo=UTC)
+    daily = Bar("SPY", "yahoo", "1d", stamp, 100.0, 110.0, 90.0, 100.0)
+    intraday = Bar("SPY", "yahoo", "15m", stamp, 100.0, 101.0, 99.0, 100.5)
+    db.save_bars(database, [daily])
+    rev_1d = db.bars_revision(database, "1d")
+
+    # Identical re-upsert must not bump either global or 1d revision.
+    db.save_bars(database, [daily])
+    assert db.bars_revision(database, "1d") == rev_1d
+
+    # Updating 15m bars must not invalidate the 1d cache revision.
+    db.save_bars(database, [intraday])
+    assert db.bars_revision(database, "1d") == rev_1d
+    assert db.bars_revision(database, "15m") > 0

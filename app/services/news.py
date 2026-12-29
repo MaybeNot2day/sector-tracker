@@ -55,6 +55,14 @@ class NewsService:
         self._client: httpx.AsyncClient | None = None
         self._fetch_semaphore = asyncio.Semaphore(MAX_FETCH_CONCURRENCY)
         self._map_cache: tuple[str, dict[str, object]] | None = None
+        self._revision = 0
+        self._last_broadcast_revision = 0
+
+    def has_unbroadcast_changes(self) -> bool:
+        return self._revision > self._last_broadcast_revision
+
+    def mark_broadcast(self) -> None:
+        self._last_broadcast_revision = self._revision
 
     async def get_feed(self) -> dict[str, object]:
         await self.refresh()
@@ -77,6 +85,7 @@ class NewsService:
             successful_channels: list[str] = []
             failed_channels: list[str] = []
             new_items = 0
+            changed = False
             for channel, page in zip(self.channels, pages, strict=True):
                 if not isinstance(page, str) or not page:
                     failed_channels.append(channel)
@@ -84,18 +93,34 @@ class NewsService:
                 successful_channels.append(channel)
                 title = _TITLE_RE.search(page)
                 if title:
-                    self._titles[channel] = html.unescape(title.group(1))
+                    decoded_title = html.unescape(title.group(1))
+                    if self._titles.get(channel) != decoded_title:
+                        changed = True
+                    self._titles[channel] = decoded_title
                 for item in parse_channel_page(channel, page):
-                    if item["id"] not in self._items:
+                    existing = self._items.get(item["id"])
+                    if existing is None:
                         new_items += 1
+                        changed = True
+                    elif existing != item:
+                        changed = True
                     self._items[item["id"]] = item
             self._trim()
             self._map_cache = None
             self._fetched = monotonic()
+            prev_stale = bool(self.channels) and (
+                self._last_success_at is None or bool(self._failed_channels)
+            )
+            prev_failed = list(self._failed_channels)
             self._last_attempt_at = attempted_at
             self._failed_channels = failed_channels
             if successful_channels:
                 self._last_success_at = attempted_at
+            new_stale = bool(self.channels) and (
+                self._last_success_at is None or bool(self._failed_channels)
+            )
+            if changed or new_stale != prev_stale or failed_channels != prev_failed:
+                self._revision += 1
             return new_items
 
     def feed_payload(self) -> dict[str, object]:

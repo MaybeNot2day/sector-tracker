@@ -13,6 +13,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import math
 from collections.abc import AsyncIterator, Callable
 from contextlib import suppress
 from datetime import UTC, datetime
@@ -52,8 +53,10 @@ class CandleStreamService:
                 HL_WS_URL, ping_interval=20, ping_timeout=20
             )
         self._connector = connector
-        self._subscribers: dict[tuple[str, str], set[asyncio.Queue[str]]] = {}
-        self._coins: dict[tuple[str, str], str] = {}
+        # Keyed by (coin, symbol, interval) so colliding tickers across markets
+        # (e.g. crypto "ABC" vs xyz TradFi "xyz:ABC") never share a queue or stream.
+        self._subscribers: dict[tuple[str, str, str], set[asyncio.Queue[str]]] = {}
+        self._queue_keys: dict[asyncio.Queue[str], tuple[str, str, str]] = {}
         self._upstream_task: asyncio.Task[None] | None = None
         self._ws: Transport | None = None
         self._lock = asyncio.Lock()
@@ -69,19 +72,19 @@ class CandleStreamService:
         coin = await self._provider.candle_coin(symbol, asset_type)
         if coin is None:
             return None
-        key = (symbol, interval)
+        key = (coin, symbol, interval)
         async with self._lock:
             if self._closed:
                 return None
             queue: asyncio.Queue[str] = asyncio.Queue(maxsize=CLIENT_QUEUE_MAX)
+            coin_was_active = self._coin_active(coin, interval)
             subscribers = self._subscribers.setdefault(key, set())
             subscribers.add(queue)
+            self._queue_keys[queue] = key
             first = len(subscribers) == 1
             if first:
                 # Several symbols may alias one market (e.g. "AAPL" and
-                # "XYZ:AAPL"): the upstream subscription is per coin.
-                coin_was_active = self._coin_active(coin, interval)
-                self._coins[key] = coin
+                # "XYZ:AAPL"): the upstream subscription is per (coin, interval).
                 self._ensure_upstream()
                 if not coin_was_active and self._ws is not None:
                     # Control frames share the state lock: a resubscribe cannot
@@ -92,20 +95,22 @@ class CandleStreamService:
     async def unsubscribe(
         self, symbol: str, interval: str, queue: asyncio.Queue[str]
     ) -> None:
-        key = (symbol.strip().upper(), interval)
         async with self._lock:
+            key = self._queue_keys.pop(queue, None)
+            if key is None:
+                return
             subscribers = self._subscribers.get(key)
-            if subscribers is None or queue not in subscribers:
+            if subscribers is None:
                 return
             subscribers.discard(queue)
             if subscribers:
                 return
             del self._subscribers[key]
-            coin = self._coins.pop(key, None)
+            coin, _sub_symbol, sub_interval = key
             ws = self._ws
-            empty = not self._coins
-            if coin is not None and ws is not None and not self._coin_active(coin, interval):
-                await self._send_frame(ws, "unsubscribe", coin, interval)
+            empty = not self._subscribers
+            if ws is not None and not self._coin_active(coin, sub_interval):
+                await self._send_frame(ws, "unsubscribe", coin, sub_interval)
         if empty:
             await self._stop_upstream()
 
@@ -113,13 +118,13 @@ class CandleStreamService:
         async with self._lock:
             self._closed = True
             self._subscribers.clear()
-            self._coins.clear()
+            self._queue_keys.clear()
         await self._stop_upstream()
 
     def _coin_active(self, coin: str, interval: str) -> bool:
         return any(
-            active == coin and key_interval == interval
-            for (_symbol, key_interval), active in self._coins.items()
+            sub_coin == coin and sub_interval == interval
+            for (sub_coin, _symbol, sub_interval) in self._subscribers
         )
 
     # --- upstream ----------------------------------------------------------
@@ -137,7 +142,7 @@ class CandleStreamService:
         async with self._lock:
             # Another chart may have subscribed while unsubscribe awaited a
             # control frame or while this coroutine waited for the lock.
-            if self._coins and not self._closed:
+            if self._subscribers and not self._closed:
                 return
             task = self._upstream_task
             self._upstream_task = None
@@ -159,7 +164,8 @@ class CandleStreamService:
                     async with self._lock:
                         self._ws = ws
                         upstream = {
-                            (coin, interval) for (_s, interval), coin in self._coins.items()
+                            (coin, interval)
+                            for (coin, _symbol, interval) in self._subscribers
                         }
                         for coin, interval in upstream:
                             await self._send_frame(ws, "subscribe", coin, interval)
@@ -174,7 +180,7 @@ class CandleStreamService:
                 async with self._lock:
                     if self._ws is ws:
                         self._ws = None
-            if not self._coins:
+            if not self._subscribers:
                 # Raced with the last unsubscribe: idle instead of reconnecting.
                 return
             await asyncio.sleep(backoff)
@@ -212,14 +218,14 @@ class CandleStreamService:
         bar = _candle_bar(data)
         if bar is None:
             return
-        for (symbol, sub_interval), sub_coin in self._coins.items():
+        for (sub_coin, symbol, sub_interval), queues in list(self._subscribers.items()):
             if sub_coin != coin or sub_interval != interval:
                 continue
             frame = json.dumps(
                 {"type": "candle", "symbol": symbol, "interval": interval, "bar": bar},
                 separators=(",", ":"),
             )
-            for queue in self._subscribers.get((symbol, sub_interval), ()):
+            for queue in queues:
                 if queue.full():
                     # Slow client: the newest candle state supersedes the
                     # oldest queued frame, never the other way round.
@@ -238,7 +244,7 @@ class CandleStreamService:
 
 
 def _candle_bar(data: dict[str, Any]) -> dict[str, object] | None:
-    """Normalize one HL candle frame; None on malformed values."""
+    """Normalize one HL candle frame; None on malformed or incoherent OHLC."""
     try:
         timestamp_ms = int(str(data["t"]))
         open_ = float(str(data["o"]))
@@ -246,11 +252,15 @@ def _candle_bar(data: dict[str, Any]) -> dict[str, object] | None:
         low = float(str(data["l"]))
         close = float(str(data["c"]))
         volume = float(str(data.get("v") or 0.0))
-    except (KeyError, ValueError):
+        timestamp = datetime.fromtimestamp(timestamp_ms / 1000, tz=UTC)
+    except (KeyError, ValueError, TypeError, OverflowError, OSError):
         return None
-    if min(open_, high, low, close) <= 0:
+    if not all(math.isfinite(value) for value in (open_, high, low, close, volume)):
         return None
-    timestamp = datetime.fromtimestamp(timestamp_ms / 1000, tz=UTC)
+    if min(open_, high, low, close) <= 0 or volume < 0:
+        return None
+    if high < open_ or high < close or low > open_ or low > close or low > high:
+        return None
     return {
         "timestamp": timestamp.isoformat(),
         "open": open_,

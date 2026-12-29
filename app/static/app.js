@@ -4,7 +4,7 @@ import {
   formatCompactPrice, currencyPrefix, formatUsdFlow, escapeHtml,
 } from "./formatting.js?v=016e638c1af8";
 import { flashCell } from "./animations.js?v=7cf11f1f25c1";
-import { quoteFreshness } from "./quote-freshness.js?v=3abd8feafb2a";
+import { quoteFreshness } from "./quote-freshness.js?v=c851339853ae";
 import { chartLegend, chartMarkup } from "./charts.js?v=e1e6a0615853";
 
 const board = document.querySelector("#board");
@@ -33,6 +33,9 @@ const componentsGrid = document.querySelector("#components-grid");
 const earningsView = document.querySelector("#earnings-view");
 const earningsBoard = document.querySelector("#earnings-board");
 const earningsWeekLabel = document.querySelector("#earnings-week");
+const earningsPrevButton = document.querySelector("#earnings-prev");
+const earningsTodayButton = document.querySelector("#earnings-today");
+const earningsNextButton = document.querySelector("#earnings-next");
 const aiView = document.querySelector("#ai-view");
 const aiSectionTabs = document.querySelector("#ai-section-tabs");
 const aiModelsPanel = document.querySelector("#ai-models-panel");
@@ -109,6 +112,8 @@ const assetNameInput = document.querySelector("#asset-name");
 const editorList = document.querySelector("#editor-list");
 const macroStrip = document.querySelector("#macro-strip");
 const catalystStrip = document.querySelector("#catalyst-strip");
+const catalystDrawer = document.querySelector("#catalyst-drawer");
+let catalystDrawerOpen = false;
 const newsPanel = document.querySelector("#news-panel");
 const newsList = document.querySelector("#news-list");
 const newsMapModal = document.querySelector("#news-map-modal");
@@ -183,7 +188,8 @@ let mapResizeTimer = null;
 let marketSearchTimer = null;
 let feedMode = "poll"; // flips to "ws" only once the socket actually opens
 let activeSocket = null; // live WS reference so wake-up checks can close a zombie
-let lastWsFrameAt = 0; // Date.now() of the last WS frame, for zombie detection
+let lastWsFrameAt = 0; // Date.now() of the last WS frame (any type)
+let lastWsQuoteAt = 0; // Date.now() of the last quotes WS payload, for zombie detection
 let wsReconnectDelayMs = 3000; // doubles per failed reconnect, capped at 30s
 const WS_STALE_FRAME_MS = 30000;
 let activeView = "daily";
@@ -193,6 +199,8 @@ const EARNINGS_TTL_MS = 10 * 60 * 1000;
 let latestEarnings = null;
 let earningsFetchedAt = 0;
 let earningsLoadToken = 0;
+let earningsWeekStart = null;
+const earningsWeekCache = new Map();
 let latestTrends = null;
 let trendsDays = 90;
 let trendsFetchedAt = 0;
@@ -323,6 +331,7 @@ let watchMode = "charts"; // "charts" (tile wall) | "lists" (named lists)
 let watchLists = []; // [{ id, name, symbols: [] }]
 let activeWatchListId = null;
 let watchListQuotes = new Map(); // SYMBOL -> quote payload from /api/quotes/lookup
+let watchListQuoteFetchedAt = new Map(); // SYMBOL -> Date.now() of last fresh lookup
 let watchListAssets = new Map(); // SYMBOL -> { type, source, name }
 let watchListFetchSeq = 0;
 let watchListFetchedAt = 0;
@@ -476,18 +485,120 @@ const SESSION_DEFS = {
 
 const WEEKDAY_INDEX = { Sun: 0, Mon: 1, Tue: 2, Wed: 3, Thu: 4, Fri: 5, Sat: 6 };
 
+const usHolidayCache = new Map();
+const usEarlyCloseCache = new Map();
+
+function easterSundayIso(year) {
+  const a = year % 19;
+  const b = Math.floor(year / 100);
+  const c = year % 100;
+  const d = Math.floor(b / 4);
+  const e = b % 4;
+  const f = Math.floor((b + 8) / 25);
+  const g = Math.floor((b - f + 1) / 3);
+  const h = (19 * a + b - d - g + 15) % 30;
+  const i = Math.floor(c / 4);
+  const k = c % 4;
+  const l = (32 + 2 * e + 2 * i - h - k) % 7;
+  const m = Math.floor((a + 11 * h + 22 * l) / 451);
+  const month = Math.floor((h + l - 7 * m + 114) / 31);
+  const day = ((h + l - 7 * m + 114) % 31) + 1;
+  return new Date(Date.UTC(year, month - 1, day));
+}
+
+function nthWeekdayDate(year, month, weekday, n) {
+  const first = new Date(Date.UTC(year, month - 1, 1));
+  const offset = (weekday - first.getUTCDay() + 7) % 7;
+  return new Date(Date.UTC(year, month - 1, 1 + offset + 7 * (n - 1)));
+}
+
+function lastWeekdayDate(year, month, weekday) {
+  const last = new Date(Date.UTC(year, month, 0));
+  const offset = (last.getUTCDay() - weekday + 7) % 7;
+  return new Date(Date.UTC(year, month - 1, last.getUTCDate() - offset));
+}
+
+function isoDateUtc(date) {
+  return date.toISOString().slice(0, 10);
+}
+
+function observedHolidayIso(year, month, day, shiftSaturday = true) {
+  const date = new Date(Date.UTC(year, month - 1, day));
+  const dow = date.getUTCDay();
+  if (dow === 6) {
+    if (!shiftSaturday) return null;
+    date.setUTCDate(date.getUTCDate() - 1);
+  } else if (dow === 0) {
+    date.setUTCDate(date.getUTCDate() + 1);
+  }
+  return isoDateUtc(date);
+}
+
+function usMarketHolidays(year) {
+  const cached = usHolidayCache.get(year);
+  if (cached) return cached;
+  const holidays = new Set();
+  const add = (value) => { if (value) holidays.add(value); };
+  add(observedHolidayIso(year, 1, 1, false));
+  add(isoDateUtc(nthWeekdayDate(year, 1, 1, 3)));
+  add(isoDateUtc(nthWeekdayDate(year, 2, 1, 3)));
+  const goodFriday = easterSundayIso(year);
+  goodFriday.setUTCDate(goodFriday.getUTCDate() - 2);
+  add(isoDateUtc(goodFriday));
+  add(isoDateUtc(lastWeekdayDate(year, 5, 1)));
+  add(observedHolidayIso(year, 6, 19, true));
+  add(observedHolidayIso(year, 7, 4, true));
+  add(isoDateUtc(nthWeekdayDate(year, 9, 1, 1)));
+  const thanksgiving = nthWeekdayDate(year, 11, 4, 4);
+  add(isoDateUtc(thanksgiving));
+  add(observedHolidayIso(year, 12, 25, true));
+  usHolidayCache.set(year, holidays);
+  return holidays;
+}
+
+function usEarlyCloseDays(year) {
+  const cached = usEarlyCloseCache.get(year);
+  if (cached) return cached;
+  const holidays = usMarketHolidays(year);
+  const blackFriday = nthWeekdayDate(year, 11, 4, 4);
+  blackFriday.setUTCDate(blackFriday.getUTCDate() + 1);
+  const candidates = [
+    new Date(Date.UTC(year, 6, 3)),
+    blackFriday,
+    new Date(Date.UTC(year, 11, 24)),
+  ];
+  const early = new Set();
+  candidates.forEach((date) => {
+    const dow = date.getUTCDay();
+    const iso = isoDateUtc(date);
+    if (dow >= 1 && dow <= 5 && !holidays.has(iso)) early.add(iso);
+  });
+  usEarlyCloseCache.set(year, early);
+  return early;
+}
+
 function zonedNow(timeZone) {
   const parts = new Intl.DateTimeFormat("en-US", {
     timeZone,
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
     weekday: "short",
     hour: "2-digit",
     minute: "2-digit",
     hour12: false,
   }).formatToParts(new Date());
   const get = (type) => parts.find((part) => part.type === type)?.value || "";
+  const year = Number(get("year"));
+  const month = Number(get("month"));
+  const dayOfMonth = Number(get("day"));
   return {
     day: WEEKDAY_INDEX[get("weekday")] ?? 0,
     minutes: (Number(get("hour")) % 24) * 60 + Number(get("minute")),
+    year,
+    month,
+    dayOfMonth,
+    isoDate: `${String(year).padStart(4, "0")}-${String(month).padStart(2, "0")}-${String(dayOfMonth).padStart(2, "0")}`,
   };
 }
 
@@ -504,13 +615,24 @@ function sessionState(sessionKey) {
     return { key: sessionKey, label: def.label, state: open ? "open" : "closed" };
   }
   if (!def.days.includes(now.day)) return { key: sessionKey, label: def.label, state: "closed" };
-  if (now.minutes >= def.open && now.minutes < def.close) {
+  let close = def.close;
+  let post = def.post;
+  if (sessionKey === "us") {
+    if (usMarketHolidays(now.year).has(now.isoDate)) {
+      return { key: sessionKey, label: def.label, state: "closed" };
+    }
+    if (usEarlyCloseDays(now.year).has(now.isoDate)) {
+      close = 13 * 60;
+      post = 17 * 60;
+    }
+  }
+  if (now.minutes >= def.open && now.minutes < close) {
     return { key: sessionKey, label: def.label, state: "open" };
   }
   if (typeof def.pre === "number" && now.minutes >= def.pre && now.minutes < def.open) {
     return { key: sessionKey, label: def.label, state: "pre" };
   }
-  if (typeof def.post === "number" && now.minutes >= def.close && now.minutes < def.post) {
+  if (typeof post === "number" && now.minutes >= close && now.minutes < post) {
     return { key: sessionKey, label: def.label, state: "post" };
   }
   return { key: sessionKey, label: def.label, state: "closed" };
@@ -910,9 +1032,39 @@ function init() {
     liveBadge.setAttribute("aria-expanded", "false");
   });
   document.addEventListener("keydown", (event) => {
-    if (event.key !== "Escape" || telemetryPop.hidden) return;
-    telemetryPop.hidden = true;
-    liveBadge.setAttribute("aria-expanded", "false");
+    if (event.key !== "Escape") return;
+    if (!telemetryPop.hidden) {
+      telemetryPop.hidden = true;
+      liveBadge.setAttribute("aria-expanded", "false");
+    }
+    if (catalystDrawerOpen) setCatalystDrawerOpen(false);
+  });
+  catalystStrip?.addEventListener("click", () => {
+    if (!latestKeyDates?.key_dates?.length) return;
+    setCatalystDrawerOpen(!catalystDrawerOpen);
+  });
+  earningsPrevButton?.addEventListener("click", () => shiftEarningsWeek(-7));
+  earningsNextButton?.addEventListener("click", () => shiftEarningsWeek(7));
+  earningsTodayButton?.addEventListener("click", () => {
+    earningsWeekStart = null;
+    renderEarningsView();
+  });
+  earningsBoard?.addEventListener("click", (event) => {
+    const row = event.target.closest(".earnings-row[data-symbol]");
+    if (!row) return;
+    openChartForSymbol(row.dataset.symbol || "", row.dataset.name || "");
+  });
+  earningsBoard?.addEventListener("keydown", (event) => {
+    if (event.key !== "Enter" && event.key !== " ") return;
+    const row = event.target.closest(".earnings-row[data-symbol]");
+    if (!row) return;
+    event.preventDefault();
+    openChartForSymbol(row.dataset.symbol || "", row.dataset.name || "");
+  });
+  aiCapexBoard?.addEventListener("click", (event) => {
+    const button = event.target.closest("button.ai-ticker-open[data-symbol]");
+    if (!button) return;
+    openChartForSymbol(button.dataset.symbol || "", button.dataset.name || "");
   });
   // The key-dates rail is the calendar surface (QW6): no Daily panel to
   // scroll to anymore.
@@ -943,6 +1095,11 @@ function init() {
   });
   aiSectionTabs.addEventListener("keydown", handleAiSectionKeydown);
   aiNeocloudsBoard.addEventListener("click", (event) => {
+    const ticker = event.target.closest("button.ai-ticker-open[data-symbol]");
+    if (ticker) {
+      openChartForSymbol(ticker.dataset.symbol || "", ticker.dataset.name || "");
+      return;
+    }
     const company = event.target.closest("button[data-neocloud-company]");
     if (company) {
       const key = company.dataset.neocloudCompany || "";
@@ -1213,28 +1370,67 @@ function groupCategory(group) {
 // ranked held-first then by market cap, with EPS consensus, options-implied
 // move for held names, and last-4Q beat/miss chips (Nasdaq data).
 
-async function renderEarningsView() {
-  if (latestEarnings && Date.now() - earningsFetchedAt < EARNINGS_TTL_MS) {
-    renderEarningsBoard(latestEarnings);
+function shiftEarningsWeek(deltaDays) {
+  const anchor = latestEarnings?.week_start || earningsWeekStart;
+  if (!anchor) return;
+  const parsed = new Date(`${anchor}T00:00:00Z`);
+  if (Number.isNaN(parsed.getTime())) return;
+  parsed.setUTCDate(parsed.getUTCDate() + deltaDays);
+  earningsWeekStart = parsed.toISOString().slice(0, 10);
+  renderEarningsView();
+}
+
+function openChartForSymbol(symbol, fallbackName = "") {
+  const clean = String(symbol || "").trim().toUpperCase();
+  if (!clean) return;
+  const asset = findAssetConfig(clean);
+  if (asset) {
+    openChart(asset);
+  } else if ((latestData?.crypto_tape || []).some((row) => row.symbol === clean)) {
+    openTapeChart(clean);
+  } else {
+    openChart({
+      symbol: clean,
+      name: fallbackName || clean,
+      type: "equity",
+      source: "yahoo",
+      quote: { provider: "yahoo" },
+    });
+  }
+}
+
+async function renderEarningsView(force = false) {
+  const cacheKey = earningsWeekStart || "current";
+  const cached = earningsWeekCache.get(cacheKey);
+  if (!force && cached && Date.now() - cached.at < EARNINGS_TTL_MS) {
+    latestEarnings = cached.payload;
+    earningsFetchedAt = cached.at;
+    renderEarningsBoard(cached.payload);
     earningsLoadToken += 1; // a late in-flight response must not overwrite
     return;
   }
   const token = ++earningsLoadToken;
-  if (!latestEarnings) {
+  if (!cached) {
     earningsBoard.innerHTML = '<div class="empty-state">Loading earnings calendar</div>';
   }
+  const url = earningsWeekStart
+    ? `/api/earnings?start=${encodeURIComponent(earningsWeekStart)}`
+    : "/api/earnings";
   try {
-    const response = await fetch("/api/earnings");
+    const response = await fetch(url);
     if (!response.ok) throw new Error("earnings_failed");
     const payload = await response.json();
     if (token !== earningsLoadToken) return;
+    const now = Date.now();
+    earningsWeekCache.set(cacheKey, { at: now, payload });
     latestEarnings = payload;
-    earningsFetchedAt = Date.now();
+    earningsFetchedAt = now;
     renderEarningsBoard(payload);
   } catch (error) {
     if (token !== earningsLoadToken) return;
-    if (latestEarnings) {
-      renderEarningsBoard(latestEarnings);
+    const fallback = cached?.payload || latestEarnings;
+    if (fallback) {
+      renderEarningsBoard(fallback);
       earningsBoard.insertAdjacentHTML(
         "afterbegin",
         '<div class="trends-note" role="status">Earnings refresh failed — showing cached data</div>'
@@ -1326,7 +1522,7 @@ function earningsRowMarkup(report, reportDate) {
     if (mark === false) return '<i class="miss" title="Miss">▼</i>';
     return '<i class="unknown" title="No data">—</i>';
   }).join("");
-  return `<div class="earnings-row${report.held ? " earnings-held" : ""}">
+  return `<div class="earnings-row earnings-clickable${report.held ? " earnings-held" : ""}" data-symbol="${escapeHtml(report.symbol || "")}" data-name="${escapeHtml(report.name || "")}" role="button" tabindex="0" title="Open ${escapeHtml(report.symbol || "")} chart">
     <span class="earnings-session" title="${escapeHtml(release ? `${release.title} · ${sessionTitle}` : sessionTitle)}"><em class="session-icon session-${session}" aria-hidden="true"></em><b>${escapeHtml(release?.label || sessionLabel)}</b></span>
     <strong>${escapeHtml(report.symbol || "")}</strong>
     <span class="earnings-name"><span class="earnings-name-text" title="${escapeHtml(report.name || "")}">${escapeHtml(report.name || "")}</span>${report.held ? '<b class="held-chip">HELD</b>' : ""}</span>
@@ -1993,16 +2189,42 @@ async function refreshWatchListQuotes(force = false) {
     if (!response.ok) throw new Error("lookup_failed");
     const payload = await response.json();
     if (seq !== watchListFetchSeq) return;
-    Object.entries(payload.quotes || {}).forEach(([symbol, quote]) => {
-      watchListQuotes.set(symbol, quote);
+    const now = Date.now();
+    const returnedQuotes = payload.quotes || {};
+    let omittedCount = 0;
+    missing.forEach((symbol) => {
+      if (Object.prototype.hasOwnProperty.call(returnedQuotes, symbol)) {
+        watchListQuotes.set(symbol, returnedQuotes[symbol]);
+        watchListQuoteFetchedAt.set(symbol, now);
+      } else {
+        omittedCount += 1;
+        const previous = watchListQuotes.get(symbol);
+        if (previous) {
+          watchListQuotes.set(symbol, { ...previous, is_stale: true });
+        }
+      }
     });
     Object.entries(payload.assets || {}).forEach(([symbol, meta]) => {
       if (!watchListAssets.has(symbol)) watchListAssets.set(symbol, meta);
     });
-    watchListFetchedAt = Date.now();
+    watchListFetchedAt = now;
+    if (omittedCount > 0) {
+      setWatchStatus(
+        `${omittedCount} symbol${omittedCount === 1 ? "" : "s"} missing from quote lookup — showing stale or empty data`,
+      );
+    } else {
+      setWatchStatus("");
+    }
     renderWatchListBoard();
   } catch (error) {
-    if (seq === watchListFetchSeq && missing.some((symbol) => !watchListQuotes.has(symbol))) {
+    if (seq === watchListFetchSeq) {
+      missing.forEach((symbol) => {
+        const previous = watchListQuotes.get(symbol);
+        if (previous) {
+          watchListQuotes.set(symbol, { ...previous, is_stale: true });
+        }
+      });
+      renderWatchListBoard();
       setWatchStatus("Quote lookup failed — retrying on the next refresh");
     }
   }
@@ -2424,7 +2646,9 @@ function openSocket() {
   activeSocket = socket;
 
   socket.addEventListener("open", () => {
-    lastWsFrameAt = Date.now(); // a fresh socket is not a zombie yet
+    const now = Date.now();
+    lastWsFrameAt = now; // a fresh socket is not a zombie yet
+    lastWsQuoteAt = now;
     wsReconnectDelayMs = 3000; // healthy again: restart backoff from base
     feedMode = "ws";
     updateFeedModeLabel();
@@ -2442,6 +2666,7 @@ function openSocket() {
     }
     lastWsFrameAt = Date.now();
     if (message.type === "quotes") {
+      lastWsQuoteAt = Date.now();
       dataIsCached = false;
       // A WS frame is the freshest state; any poll still in flight
       // (visibility refetch, manual refresh) must not overwrite it.
@@ -2566,12 +2791,12 @@ function applyStreamedCandle(bar, interval) {
 function recoverStaleWebSocket() {
   if (
     feedMode !== "ws" ||
-    Date.now() - lastWsFrameAt <= WS_STALE_FRAME_MS
+    Date.now() - lastWsQuoteAt <= WS_STALE_FRAME_MS
   ) {
     return false;
   }
   // Suppress duplicate recovery polls while close propagation is pending.
-  lastWsFrameAt = Date.now();
+  lastWsQuoteAt = Date.now();
   fetchQuotes();
   try {
     if (activeSocket && activeSocket.readyState === WebSocket.OPEN) {
@@ -4046,6 +4271,13 @@ function updateHeader(overview) {
   // itself only surfaces while connecting or on error.
   const telemetry = [
     ["Quotes", freshness.label],
+    freshness.affected?.length
+      ? [
+          "Stale / missing",
+          freshness.affected.slice(0, 6).join(", ") +
+            (freshness.affected.length > 6 ? ` +${freshness.affected.length - 6}` : ""),
+        ]
+      : null,
     ["Transport", feedMode === "ws" ? "WebSocket connected" : "HTTP polling"],
     usSession ? ["US session", SESSION_STATE_COPY[usSession.state]] : null,
     ["Quoted", `${universe.quoted || 0}/${universe.total || 0}`],
@@ -4721,23 +4953,73 @@ function flowItem(item, tone) {
 
 const KEY_DATE_MONTHS = ["JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT", "NOV", "DEC"];
 
+function setCatalystDrawerOpen(open) {
+  catalystDrawerOpen = Boolean(open);
+  if (catalystDrawer) {
+    catalystDrawer.hidden = !catalystDrawerOpen;
+    if (catalystDrawerOpen) renderCatalystDrawer(latestKeyDates);
+  }
+  const toggle = catalystStrip?.querySelector(".catalyst-more");
+  if (toggle) {
+    toggle.setAttribute("aria-expanded", String(catalystDrawerOpen));
+    const count = latestKeyDates?.key_dates?.length || 0;
+    toggle.textContent = `${count} event${count === 1 ? "" : "s"} ${catalystDrawerOpen ? "▴" : "▾"}`;
+  }
+}
+
 function renderCatalystStrip(payload) {
+  latestKeyDates = payload;
   const items = Array.isArray(payload?.key_dates) ? payload.key_dates : [];
   const asOf = payload?.as_of || "";
+  // Keep today's already-released prints visible alongside upcoming events.
   const upcoming = items
-    .filter((item) => {
-      const diff = keyDateDayDiff(item.date, asOf);
-      return diff > 0 || (diff === 0 && item.release?.actual == null);
-    })
+    .filter((item) => keyDateDayDiff(item.date, asOf) >= 0)
     .slice(0, 4);
   catalystStrip.hidden = upcoming.length === 0;
   if (!upcoming.length) {
     catalystStrip.innerHTML = "";
+    if (catalystDrawerOpen) setCatalystDrawerOpen(false);
     return;
   }
   catalystStrip.innerHTML = `<span class="catalyst-label">Next</span>
     <div class="catalyst-items">${upcoming.map((item) => catalystItemMarkup(item, asOf)).join("")}</div>
-    <span class="catalyst-more">${items.length} event${items.length === 1 ? "" : "s"}</span>`;
+    <button type="button" class="catalyst-more" aria-expanded="${catalystDrawerOpen}" aria-controls="catalyst-drawer">${items.length} event${items.length === 1 ? "" : "s"} ${catalystDrawerOpen ? "▴" : "▾"}</button>`;
+  if (catalystDrawerOpen) renderCatalystDrawer(payload);
+}
+
+function releaseSummaryParts(release) {
+  if (!release || typeof release !== "object") return null;
+  const actual = release.actual ?? null;
+  const forecast = release.forecast ?? null;
+  const previous = release.previous ?? null;
+  const surprise = typeof release.surprise === "number" ? release.surprise : null;
+  const tone =
+    surprise === null ? "" : surprise > 0 ? "positive" : surprise < 0 ? "negative" : "neutral";
+  const tip = [
+    actual !== null ? `Actual: ${actual}` : null,
+    forecast !== null ? `Forecast: ${forecast}` : null,
+    previous !== null ? `Previous: ${previous}` : null,
+    surprise !== null ? `Surprise: ${surprise > 0 ? "+" : ""}${surprise}` : null,
+  ]
+    .filter(Boolean)
+    .join(" · ");
+  if (actual !== null) {
+    return {
+      released: true,
+      label: forecast !== null ? `Act ${actual} vs ${forecast}` : `Act ${actual}`,
+      tone,
+      tip,
+    };
+  }
+  if (forecast !== null || previous !== null) {
+    return {
+      released: false,
+      label: forecast !== null ? `Est ${forecast}` : `Prev ${previous}`,
+      tone: "",
+      tip,
+    };
+  }
+  return null;
 }
 
 function catalystItemMarkup(item, asOf) {
@@ -4749,11 +5031,56 @@ function catalystItemMarkup(item, asOf) {
         ? "Tomorrow"
         : keyDateShort(item.date);
   const time = item.time ? ` \u00b7 ${item.time}` : "";
-  return `<span class="catalyst-item">
+  const release = releaseSummaryParts(item.release);
+  const releaseHtml = release
+    ? `<em class="catalyst-release ${release.tone}" title="${escapeHtml(release.tip)}">${escapeHtml(release.label)}</em>`
+    : "";
+  return `<span class="catalyst-item${release?.released ? " catalyst-released" : ""}">
     <strong>${escapeHtml(when + time)}</strong>
     <span>${escapeHtml(item.title || "Market event")}</span>
+    ${releaseHtml}
     <em class="catalyst-tag key-tag-${classToken(item.category, "event")}">${escapeHtml(item.category || "EVENT")}</em>
   </span>`;
+}
+
+function safeHttpsUrl(raw) {
+  const value = String(raw || "").trim();
+  return /^https:\/\//i.test(value) ? value : "";
+}
+
+function renderCatalystDrawer(payload) {
+  if (!catalystDrawer) return;
+  const items = Array.isArray(payload?.key_dates) ? payload.key_dates : [];
+  if (!items.length) {
+    catalystDrawer.innerHTML = '<div class="empty-state small">No calendar events</div>';
+    return;
+  }
+  const rows = items.map((item) => {
+    const rel = item.release || {};
+    const surprise = typeof rel.surprise === "number" ? rel.surprise : null;
+    const tone =
+      surprise === null ? "" : surprise > 0 ? "change-positive" : surprise < 0 ? "change-negative" : "";
+    const url = safeHttpsUrl(rel.series_url);
+    const titleHtml = url
+      ? `<a href="${escapeHtml(url)}" target="_blank" rel="noopener noreferrer">${escapeHtml(item.title || "Market event")}</a>`
+      : escapeHtml(item.title || "Market event");
+    return `<tr>
+      <td class="mono">${escapeHtml(item.date || "")}</td>
+      <td class="mono dim">${escapeHtml(item.time || "—")}</td>
+      <td>${titleHtml}</td>
+      <td><em class="catalyst-tag key-tag-${classToken(item.category, "event")}">${escapeHtml(item.category || "EVENT")}</em></td>
+      <td class="num">${escapeHtml(rel.actual ?? "—")}</td>
+      <td class="num dim">${escapeHtml(rel.forecast ?? "—")}</td>
+      <td class="num dim">${escapeHtml(rel.previous ?? "—")}</td>
+      <td class="num ${tone}">${surprise !== null ? escapeHtml(`${surprise > 0 ? "+" : ""}${surprise}`) : "—"}</td>
+    </tr>`;
+  }).join("");
+  catalystDrawer.innerHTML = `<div class="catalyst-drawer-wrap">
+    <table class="catalyst-table">
+      <thead><tr><th>Date</th><th>Time</th><th>Event</th><th>Cat.</th><th class="num">Actual</th><th class="num">Forecast</th><th class="num">Prev</th><th class="num">Surprise</th></tr></thead>
+      <tbody>${rows}</tbody>
+    </table>
+  </div>`;
 }
 
 
@@ -7660,11 +7987,13 @@ function updateQuoteFreshness() {
   const freshness = quoteFreshness(latestData, dataIsCached);
   const transport = connectionState.dataset.transport || "connecting";
   const fresh = freshness.state === "fresh";
-  statusStrip.classList.toggle("live", fresh);
-  statusStrip.classList.toggle("error", transport === "error" || freshness.state === "stale");
+  const partial = freshness.state === "partial";
+  statusStrip.classList.toggle("live", fresh || partial);
+  statusStrip.classList.toggle("error", transport === "error" || freshness.state === "stale" || freshness.state === "unavailable");
   statusStrip.classList.toggle("connecting", transport === "connecting" && !latestData);
   connectionState.classList.toggle("live", fresh);
-  connectionState.classList.toggle("error", freshness.state === "stale" || transport === "error");
+  connectionState.classList.toggle("partial", partial);
+  connectionState.classList.toggle("error", freshness.state === "stale" || freshness.state === "unavailable" || transport === "error");
   if (latestData) updateHeader(latestData.overview);
 }
 
@@ -8198,7 +8527,7 @@ function renderAiCapex() {
     <tr>
       <td>
         <span class="ai-model-name">${escapeHtml(company.name)}</span>
-        <span class="ai-capex-symbol">${escapeHtml(company.symbol)}</span>
+        <span class="ai-capex-symbol"><button type="button" class="ai-ticker-open" data-symbol="${escapeHtml(company.symbol)}" data-name="${escapeHtml(company.name || "")}" title="Open ${escapeHtml(company.symbol)} chart">${escapeHtml(company.symbol)}</button></span>
       </td>
       <td>${escapeHtml(company.period_end)}</td>
       <td>${formatAiBillions(company.latest_capex)}</td>
@@ -8354,7 +8683,7 @@ function renderAiNeoclouds() {
       <tr>
         <td>
           <span class="ai-model-name">${escapeHtml(company.name)}</span>
-          <span class="ai-capex-symbol">${escapeHtml(company.key)} · ${escapeHtml(company.segment)}</span>
+          <span class="ai-capex-symbol"><button type="button" class="ai-ticker-open" data-symbol="${escapeHtml(company.key)}" data-name="${escapeHtml(company.name || "")}" title="Open ${escapeHtml(company.key)} chart">${escapeHtml(company.key)}</button> · ${escapeHtml(company.segment)}</span>
         </td>
         <td>${escapeHtml(company.period_end)}</td>
         ${balance("cash")}
@@ -8526,7 +8855,7 @@ function renderAiNeocloudDebt() {
       <tr class="${active ? "selected" : ""}">
         <td>
           <button type="button" class="ai-neocloud-company" data-neocloud-company="${escapeHtml(company.key)}" aria-pressed="${active}">${escapeHtml(company.name)}</button>
-          <span class="ai-capex-symbol">${escapeHtml(basis)}</span>
+          <span class="ai-capex-symbol"><button type="button" class="ai-ticker-open" data-symbol="${escapeHtml(company.key)}" data-name="${escapeHtml(company.name || "")}" title="Open ${escapeHtml(company.key)} chart">${escapeHtml(company.key)}</button> · ${escapeHtml(basis)}</span>
         </td>
         <td>${schedule ? formatNeocloudUsd(schedule.total) : "—"}</td>
         <td>${Number(company.instruments) || 0}<span class="ai-capex-symbol">${formatNeocloudUsd(company.face)}</span></td>

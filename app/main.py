@@ -38,6 +38,7 @@ from starlette.types import Message, Receive, Scope, Send
 from app import db
 from app.access import PrivateAccessMiddleware
 from app.config import (
+    RESERVED_GROUP_NAMES,
     Settings,
     find_group,
     load_watchlists,
@@ -57,6 +58,7 @@ from app.scheduler import (
     ConnectionManager,
     ai_data_warm_loop,
     board_payload_async,
+    crypto_etf_flows_loop,
     earnings_warm_loop,
     econ_calendar_loop,
     history_refresh_loop,
@@ -86,7 +88,7 @@ from app.services.gpu_compute import GPUComputeService
 from app.services.history import HistoryService, bars_payload, find_asset
 from app.services.hyperliquid_discovery import HyperliquidDiscoveryService
 from app.services.key_dates import parse_key_dates
-from app.services.macro import MACRO_TAPE_GROUP_NAME, with_macro_group
+from app.services.macro import with_macro_group
 from app.services.market_context import market_context_payload
 from app.services.neocloud_finance import NeocloudFinanceService
 from app.services.news import NewsService
@@ -283,6 +285,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     app.state.ai_data_task = None
     app.state.hyperliquid_discovery_task = None
     app.state.sofr_task = None
+    app.state.crypto_etf_flows_task = None
     app.state.runtime_monitor = RuntimeMonitor()
     if settings.enable_background_tasks:
         for name, interval in (
@@ -294,6 +297,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             ("ai_data_task", AI_DATA_WARM_SECONDS),
             ("hyperliquid_discovery_task", settings.hyperliquid_discovery_seconds),
             ("sofr_task", 900),
+            ("crypto_etf_flows_task", settings.crypto_etf_flow_cache_seconds),
         ):
             app.state.runtime_monitor.register(name, interval)
         app.state.poll_task = asyncio.create_task(
@@ -320,6 +324,10 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             sofr_refresh_loop(app.state),
             name="sofr_refresh_loop",
         )
+        app.state.crypto_etf_flows_task = asyncio.create_task(
+            crypto_etf_flows_loop(app.state),
+            name="crypto_etf_flows_loop",
+        )
         for task in (
             app.state.poll_task,
             app.state.history_task,
@@ -329,6 +337,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             app.state.ai_data_task,
             app.state.hyperliquid_discovery_task,
             app.state.sofr_task,
+            app.state.crypto_etf_flows_task,
         ):
             task.add_done_callback(_log_loop_crash)
 
@@ -355,6 +364,8 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             await stop_task(app.state.hyperliquid_discovery_task)
         if app.state.sofr_task is not None:
             await stop_task(app.state.sofr_task)
+        if app.state.crypto_etf_flows_task is not None:
+            await stop_task(app.state.crypto_etf_flows_task)
         await asyncio.gather(
             *(
                 _close_service(f"{name} provider", partial(providers.get, name))
@@ -588,10 +599,9 @@ async def create_group(request: GroupRequest) -> dict[str, object]:
     async with app.state.watchlist_lock:
         groups_current = await asyncio.to_thread(load_watchlists, app.state.settings.watchlist_path)
         name = clean_text(request.name)
-        if name.upper() == MACRO_TAPE_GROUP_NAME:
-            # Reserved: the virtual macro group is appended at fetch time;
-            # a user group with the same name would be zipped against the
-            # macro quotes (VIX/DXY prices on user assets).
+        if name.upper() in RESERVED_GROUP_NAMES:
+            # Reserved: virtual macro and auto-discovery groups collide with
+            # user groups during quote lookup, breadth, and payload assembly.
             raise HTTPException(status_code=422, detail="group_name_reserved")
         if find_group(groups_current, name):
             raise HTTPException(status_code=409, detail="group_already_exists")
@@ -1019,7 +1029,10 @@ async def earnings_calendar(start: str | None = Query(default=None)) -> dict[str
             raise HTTPException(status_code=422, detail="start_invalid") from None
         # week_start pushes weekend dates forward; explicit navigation should
         # land on the week containing the requested date instead.
-        if monday > date.fromisoformat(start):
+        requested_date = date.fromisoformat(start)
+        if abs((requested_date - eastern_today()).days) > 365:
+            raise HTTPException(status_code=422, detail="start_out_of_range")
+        if monday > requested_date:
             monday -= timedelta(days=7)
     service: EarningsCalendarService = app.state.earnings_service
     held = {
@@ -1238,6 +1251,7 @@ async def component_image(src: str = Query(min_length=1, max_length=300)) -> Res
 
 
 _LOGO_SYMBOL = re.compile(r"[A-Z0-9.\-]{1,24}")
+_LOOKUP_SYMBOL_RE = re.compile(r"[A-Z0-9.\-=^]{1,24}")
 
 
 @app.get("/api/symbol-logo/{symbol}")
@@ -1289,12 +1303,14 @@ async def history(
     range_: Annotated[HistoryRange, Query(alias="range")] = "1y",
 ) -> dict[str, object]:
     clean = clean_symbol(symbol)
-    if not clean or len(clean) > 24 or "/" in clean or "\\" in clean:
+    if not _LOOKUP_SYMBOL_RE.fullmatch(clean):
         raise HTTPException(status_code=422, detail="symbol_invalid")
     fallback_asset = None
     if find_asset(app.state.groups, clean) is None:
         fringe_service: FringeService = app.state.fringe_service
         fallback_asset = await fringe_service.resolve_known_asset(clean)
+        if fallback_asset is None:
+            fallback_asset = await _resolve_lookup_asset(clean)
     bars = await app.state.history_service.get_history(
         app.state.groups,
         clean,
@@ -1313,12 +1329,14 @@ async def history(
 @app.get("/api/profile/{symbol}")
 async def profile(symbol: str) -> dict[str, object]:
     clean = clean_symbol(symbol)
+    if not _LOOKUP_SYMBOL_RE.fullmatch(clean):
+        raise HTTPException(status_code=422, detail="symbol_invalid")
     asset = find_asset(app.state.groups, clean)
     if asset is None:
         fringe_service: FringeService = app.state.fringe_service
         asset = await fringe_service.resolve_known_asset(clean)
     if asset is None:
-        raise HTTPException(status_code=404, detail="asset_not_found")
+        asset = await _resolve_lookup_asset(clean)
     service: AssetProfileService = app.state.asset_profile_service
     return await service.get_profile(asset)
 

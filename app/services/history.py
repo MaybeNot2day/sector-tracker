@@ -61,14 +61,14 @@ class HistoryService:
         if asset is None:
             return []
         cache_key = (asset.symbol, asset.source, interval, range_)
-        revision = await asyncio.to_thread(db.bars_revision, self.database_path)
+        revision = await asyncio.to_thread(db.bars_revision, self.database_path, interval)
         if not force_refresh:
             cached = self._cached_history(cache_key, interval, revision)
             if cached is not None:
                 return cached
         lock = self._history_locks.setdefault(cache_key, asyncio.Lock())
         async with lock:
-            revision = await asyncio.to_thread(db.bars_revision, self.database_path)
+            revision = await asyncio.to_thread(db.bars_revision, self.database_path, interval)
             if not force_refresh:
                 cached = self._cached_history(cache_key, interval, revision)
                 if cached is not None:
@@ -133,20 +133,30 @@ class HistoryService:
         force_refresh: bool,
         revision: int,
     ) -> tuple[list[Bar], int]:
+        now_utc = datetime.now(UTC)
+        needed_start = range_start(now_utc, range_) if interval == "1d" else None
         if not force_refresh and interval == "1d" and range_ in _DB_FIRST_RANGES:
             # A candle timestamp is its session START, not the last fetch.
             # Recently fetched Friday history remains usable on a weekend;
-            # today's midnight candle still needs intraday corrections.
+            # verify the cached window also covers the requested start date.
             refreshes = await asyncio.to_thread(
-                db.load_bar_refreshes, self.database_path, interval
+                db.load_bar_refresh_coverage, self.database_path, interval
             )
             refresh = refreshes.get((asset.symbol, asset.source))
-            if refresh is not None and datetime.now(UTC) - refresh[0] < DAILY_FETCH_FRESHNESS:
+            if refresh is not None and now_utc - refresh[0] < DAILY_FETCH_FRESHNESS:
                 cached = await asyncio.to_thread(
                     db.load_bars, self.database_path, asset.symbol, interval, asset.source
                 )
                 if cached and cached[-1].timestamp == refresh[1]:
-                    return filter_bars_to_range(cached, range_), revision
+                    covered = refresh[2]
+                    covers_start = needed_start is None or (
+                        _aware_timestamp(covered) <= needed_start + timedelta(days=2)
+                        if covered is not None
+                        else _aware_timestamp(cached[0].timestamp)
+                        <= needed_start + timedelta(days=7)
+                    )
+                    if covers_start:
+                        return filter_bars_to_range(cached, range_), revision
         providers_to_try: list[QuoteProvider] = []
         hyperliquid = self.providers.get("hyperliquid")
         if (
@@ -172,12 +182,17 @@ class HistoryService:
             if bars:
                 break
         if bars:
-            saved_revision = await asyncio.to_thread(
-                db.save_bars, self.database_path, bars, fetched_at=datetime.now(UTC)
+            await asyncio.to_thread(
+                db.save_bars,
+                self.database_path,
+                bars,
+                fetched_at=datetime.now(UTC),
+                covered_start=needed_start,
             )
-            return filter_bars_to_range(bars, range_), (
-                saved_revision if saved_revision is not None else revision
+            interval_revision = await asyncio.to_thread(
+                db.bars_revision, self.database_path, interval
             )
+            return filter_bars_to_range(bars, range_), interval_revision
         cached = await asyncio.to_thread(
             db.load_bars, self.database_path, asset.symbol, interval, asset.source
         )

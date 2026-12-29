@@ -378,3 +378,13 @@ def test_get_flows_carries_cached_assets_through_partial_fetch() -> None:
     assert second["is_stale"] is True
     assets = cast(list[dict[str, Any]], second["assets"])
     assert [entry["asset"] for entry in assets] == ["BTC", "ETH", "SOL"]
+
+
+def test_summarize_all_placeholder_rows_stays_empty_instead_of_zero() -> None:
+    placeholder_rows: list[dict[str, object]] = [
+        {"date": "2026-10-30", "flow_usd": 0, "etf_flows": []}
+    ]
+    summary = summarize_flow_asset("BTC", "BTC Spot ETFs", placeholder_rows)
+    assert summary["latest_date"] is None
+    assert summary["latest_flow_usd"] is None
+    assert summary["rows"] == []

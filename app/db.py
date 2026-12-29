@@ -334,7 +334,11 @@ def load_latest_quotes(path: Path, symbols: Sequence[str]) -> dict[str, Quote]:
 
 
 def save_bars(
-    path: Path, bars: Sequence[Bar], *, fetched_at: datetime | None = None
+    path: Path,
+    bars: Sequence[Bar],
+    *,
+    fetched_at: datetime | None = None,
+    covered_start: datetime | None = None,
 ) -> int | None:
     if not bars:
         return None
@@ -389,6 +393,11 @@ def save_bars(
                     low = excluded.low,
                     close = excluded.close,
                     volume = excluded.volume
+                WHERE bars.open IS NOT excluded.open
+                   OR bars.high IS NOT excluded.high
+                   OR bars.low IS NOT excluded.low
+                   OR bars.close IS NOT excluded.close
+                   OR bars.volume IS NOT excluded.volume
                 """,
                 [
                     (
@@ -421,17 +430,25 @@ def save_bars(
                     key = (bar.symbol, bar.provider, bar.interval)
                     stamp = _from_iso(_to_iso(bar.timestamp))
                     newest[key] = max(newest.get(key, stamp), stamp)
+                covered_iso = _to_iso(covered_start) if covered_start is not None else None
                 conn.executemany(
                     """
                     INSERT INTO bar_refreshes (
-                        symbol, provider, interval, fetched_at, newest_timestamp
-                    ) VALUES (?, ?, ?, ?, ?)
+                        symbol, provider, interval, fetched_at, newest_timestamp, covered_start
+                    ) VALUES (?, ?, ?, ?, ?, ?)
                     ON CONFLICT(symbol, provider, interval) DO UPDATE SET
                         fetched_at = excluded.fetched_at,
-                        newest_timestamp = excluded.newest_timestamp
+                        newest_timestamp = excluded.newest_timestamp,
+                        covered_start = CASE
+                            WHEN bar_refreshes.covered_start IS NULL THEN excluded.covered_start
+                            WHEN excluded.covered_start IS NULL THEN bar_refreshes.covered_start
+                            WHEN excluded.covered_start < bar_refreshes.covered_start
+                                THEN excluded.covered_start
+                            ELSE bar_refreshes.covered_start
+                        END
                     """,
                     [
-                        (*key, _to_iso(fetched_at), _to_iso(stamp))
+                        (*key, _to_iso(fetched_at), _to_iso(stamp), covered_iso)
                         for key, stamp in newest.items()
                     ],
                 )
@@ -442,10 +459,18 @@ def load_bar_refreshes(
     path: Path, interval: str
 ) -> dict[tuple[str, ProviderName], tuple[datetime, datetime]]:
     """Successful fetch time and newest fetched candle start, separately."""
+    coverage = load_bar_refresh_coverage(path, interval)
+    return {key: (fetched_at, newest) for key, (fetched_at, newest, _start) in coverage.items()}
+
+
+def load_bar_refresh_coverage(
+    path: Path, interval: str
+) -> dict[tuple[str, ProviderName], tuple[datetime, datetime, datetime | None]]:
+    """Successful fetch time, newest candle start, and earliest covered range start."""
     init_db(path)
     with _connect(path) as conn:
         rows = conn.execute(
-            "SELECT symbol, provider, fetched_at, newest_timestamp"
+            "SELECT symbol, provider, fetched_at, newest_timestamp, covered_start"
             " FROM bar_refreshes WHERE interval = ?",
             (interval,),
         ).fetchall()
@@ -453,6 +478,7 @@ def load_bar_refreshes(
         (str(row["symbol"]), cast(ProviderName, row["provider"])): (
             _from_iso(str(row["fetched_at"])),
             _from_iso(str(row["newest_timestamp"])),
+            _from_iso(str(row["covered_start"])) if row["covered_start"] is not None else None,
         )
         for row in rows
     }
@@ -529,12 +555,26 @@ def load_bars_by_symbol(
     return grouped
 
 
-def bars_revision(path: Path) -> int:
-    """Read the transactional marker advanced by every bar insert/update/delete."""
+def bars_revision(path: Path, interval: str | None = None) -> int:
+    """Read the transactional marker advanced by bar changes (optionally per interval)."""
     init_db(path)
     with _connect(path) as conn:
-        row = conn.execute("SELECT revision FROM bars_state WHERE id = 1").fetchone()
-        return int(row[0])
+        if interval is None:
+            row = conn.execute("SELECT revision FROM bars_state WHERE id = 1").fetchone()
+            return int(row[0])
+        epoch_row = conn.execute(
+            "SELECT revision FROM bars_interval_revisions WHERE interval = '__epoch__'"
+        ).fetchone()
+        epoch = (
+            int(epoch_row[0])
+            if epoch_row is not None
+            else int(conn.execute("SELECT revision FROM bars_state WHERE id = 1").fetchone()[0])
+        )
+        row = conn.execute(
+            "SELECT revision FROM bars_interval_revisions WHERE interval = ?",
+            (interval,),
+        ).fetchone()
+        return epoch + (int(row[0]) if row is not None else 0)
 
 
 def newest_bar_timestamps(path: Path, interval: str) -> dict[str, datetime]:
@@ -650,7 +690,7 @@ def save_report(path: Path, *, slug: str, report_date: str, title: str, body: st
     """Upsert one agent report into the archive (projections not applied)."""
     init_db(path)
     with _connect(path) as conn:
-        report_id, _ = _save_report(
+        report_id, _, _ = _save_report(
             conn,
             slug=slug,
             report_date=report_date,
@@ -667,32 +707,52 @@ def _save_report(
     report_date: str,
     title: str,
     body: str,
-) -> tuple[int, bool]:
-    """Upsert by (slug, date); the bool reports whether this is the slug's
-    current brief. Older-dated uploads (vault backfills, stale re-syncs) still
-    land in the archive but must never drive projections — the fringe book and
-    key dates follow only the newest brief per slug.
+) -> tuple[int, bool, bool]:
+    """Upsert by (slug, date); returns (id, is_current, content_changed).
+
+    Older-dated uploads (vault backfills, stale re-syncs) still land in the
+    archive but must never drive projections — the fringe book and key dates
+    follow only the newest brief per slug. Unchanged re-uploads must not
+    replay projections either (otherwise an auto-stopped position reopens).
     """
-    updated_at = _to_iso(datetime.now(UTC))
-    row = conn.execute(
-        """
-        INSERT INTO reports (slug, report_date, title, body, created_at, updated_at)
-        VALUES (?, ?, ?, ?, ?, ?)
-        ON CONFLICT(slug, report_date) DO UPDATE SET
-            title = excluded.title,
-            body = excluded.body,
-            updated_at = CASE
-                WHEN reports.title != excluded.title OR reports.body != excluded.body
-                THEN excluded.updated_at
-                ELSE reports.updated_at
-            END
-        RETURNING id
-        """,
-        (slug, report_date, title, body, updated_at, updated_at),
+    if not conn.in_transaction:
+        conn.execute("BEGIN IMMEDIATE")
+    existing = conn.execute(
+        "SELECT id, title, body FROM reports WHERE slug = ? AND report_date = ?",
+        (slug, report_date),
     ).fetchone()
+    changed = (
+        existing is None
+        or str(existing["title"]) != title
+        or str(existing["body"]) != body
+    )
+    if existing is None:
+        updated_at = _to_iso(datetime.now(UTC))
+        row = conn.execute(
+            """
+            INSERT INTO reports (slug, report_date, title, body, created_at, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?)
+            RETURNING id
+            """,
+            (slug, report_date, title, body, updated_at, updated_at),
+        ).fetchone()
+        report_id = int(row["id"])
+    elif changed:
+        updated_at = _to_iso(datetime.now(UTC))
+        conn.execute(
+            """
+            UPDATE reports
+            SET title = ?, body = ?, updated_at = ?
+            WHERE id = ?
+            """,
+            (title, body, updated_at, int(existing["id"])),
+        )
+        report_id = int(existing["id"])
+    else:
+        report_id = int(existing["id"])
     # Determine projection ownership only after the write transaction starts.
-    # Concurrent ingests now serialize on the INSERT, so an older brief can
-    # never race a newer one and overwrite its Fringe/key-date projections.
+    # Concurrent ingests now serialize on BEGIN IMMEDIATE, so an older brief
+    # can never race a newer one and overwrite its Fringe/key-date projections.
     latest = conn.execute(
         "SELECT MAX(report_date) AS report_date FROM reports WHERE slug = ?",
         (slug,),
@@ -700,7 +760,7 @@ def _save_report(
     current = report_date == str(latest["report_date"])
     # Prior days are retained: the report library pages back through history
     # and deep-links briefs by id, so a slug's archive must stay readable.
-    return int(row["id"]), current
+    return report_id, current, changed
 
 
 def ingest_report(
@@ -719,16 +779,15 @@ def ingest_report(
     """Persist a report and every derived projection in one transaction."""
     init_db(path)
     with _connect(path) as conn:
-        report_id, current = _save_report(
+        report_id, current, changed = _save_report(
             conn,
             slug=slug,
             report_date=report_date,
             title=title,
             body=body,
         )
-        if not current:
-            # Archived backfill: the row landed, but projections stay pinned
-            # to the slug's newest brief.
+        if not current or not changed:
+            # Archived backfill or idempotent repeat: projections stay intact.
             return report_id
         _replace_key_dates(conn, slug=slug, events=events)
         if fringe_actions is not None:
@@ -855,6 +914,7 @@ def delete_report(path: Path, report_id: int) -> bool:
     """Remove one report; only the current slug owner may clear projections."""
     init_db(path)
     with _connect(path) as conn:
+        conn.execute("BEGIN IMMEDIATE")
         row = conn.execute(
             "SELECT slug, report_date FROM reports WHERE id = ?", (report_id,)
         ).fetchone()
@@ -1068,6 +1128,14 @@ def _apply_fringe_actions(
             )
             counts["updated"] += 1
         elif action == "open":
+            already_closed = conn.execute(
+                "SELECT 1 FROM fringe_ideas"
+                " WHERE source_slug = ? AND opened_date = ?"
+                " AND ticker = ? AND direction = ? AND status = 'closed' LIMIT 1",
+                (slug, report_date, ticker, direction),
+            ).fetchone()
+            if already_closed is not None:
+                continue
             conn.execute(
                 """
                 INSERT INTO fringe_ideas (
@@ -1120,6 +1188,25 @@ def fringe_ticker_exists(path: Path, ticker: str) -> bool:
     return row is not None
 
 
+def load_fringe_asset_identity(path: Path, ticker: str) -> tuple[ProviderName, AssetType] | None:
+    """Most recently pinned (provider, asset_type) for a ticker in Fringe."""
+    init_db(path)
+    with _connect(path) as conn:
+        row = conn.execute(
+            """
+            SELECT provider, asset_type
+            FROM fringe_ideas
+            WHERE ticker = ? AND provider IS NOT NULL AND asset_type IS NOT NULL
+            ORDER BY id DESC
+            LIMIT 1
+            """,
+            (ticker.upper(),),
+        ).fetchone()
+    if row is None:
+        return None
+    return cast(ProviderName, str(row["provider"])), cast(AssetType, str(row["asset_type"]))
+
+
 def load_fringe_ideas(
     path: Path, *, status: str, limit: int | None = None
 ) -> list[dict[str, object]]:
@@ -1138,7 +1225,7 @@ def load_fringe_ideas(
             SELECT id, ticker, direction, thesis, horizon, target, confidence,
                    stop, size_notional, status, opened_date, closed_date,
                    close_reason, entry_price, exit_price, mae_pct, mfe_pct,
-                   last_mentioned, source_slug
+                   provider, asset_type, last_mentioned, source_slug
             FROM fringe_ideas
             WHERE status = ?
             ORDER BY {order}
@@ -1165,6 +1252,8 @@ def load_fringe_ideas(
             "exit_price": _optional_float(row["exit_price"]),
             "mae_pct": _optional_float(row["mae_pct"]),
             "mfe_pct": _optional_float(row["mfe_pct"]),
+            "provider": str(row["provider"]) if row["provider"] is not None else None,
+            "asset_type": str(row["asset_type"]) if row["asset_type"] is not None else None,
             "last_mentioned": str(row["last_mentioned"]),
             "source_slug": str(row["source_slug"]),
         }
@@ -1299,13 +1388,14 @@ def stamp_fringe_prices(
     *,
     entries: Sequence[tuple[int, float]] = (),
     exits: Sequence[tuple[int, float]] = (),
+    identities: Sequence[tuple[int, str, str]] = (),
 ) -> None:
-    """Fill missing entry/exit prices by idea id; never overwrites a stamp.
+    """Fill missing entry/exit prices and pin market identity by idea id.
 
-    The IS NULL guard makes lazy re-stamping (a provider outage at ingest,
-    retried on the next /api/fringe build) safe to call repeatedly.
+    The IS NULL / COALESCE guards make lazy re-stamping safe to call repeatedly
+    without overwriting an earlier fill or switching a position's market.
     """
-    if not entries and not exits:
+    if not entries and not exits and not identities:
         return
     init_db(path)
     now = _to_iso(datetime.now(UTC))
@@ -1319,6 +1409,12 @@ def stamp_fringe_prices(
             "UPDATE fringe_ideas SET exit_price = ?, updated_at = ?"
             " WHERE id = ? AND exit_price IS NULL",
             [(price, now, idea_id) for idea_id, price in exits],
+        )
+        conn.executemany(
+            "UPDATE fringe_ideas SET provider = COALESCE(provider, ?),"
+            " asset_type = COALESCE(asset_type, ?), updated_at = ?"
+            " WHERE id = ?",
+            [(provider, asset_type, now, idea_id) for idea_id, provider, asset_type in identities],
         )
 
 

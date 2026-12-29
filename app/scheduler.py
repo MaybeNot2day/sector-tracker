@@ -238,6 +238,20 @@ async def history_refresh_loop(app_state: Any) -> None:
         await asyncio.sleep(app_state.settings.history_refresh_seconds)
 
 
+async def crypto_etf_flows_loop(app_state: Any) -> None:
+    """Keep spot crypto ETF flow history accruing even with no browser open."""
+    await asyncio.sleep(10)
+    while True:
+        try:
+            with polling_cycle(app_state, "crypto_etf_flows_task"):
+                await app_state.crypto_etf_flow_service.get_flows()
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            logger.exception("crypto ETF flows refresh cycle failed")
+        await asyncio.sleep(app_state.settings.crypto_etf_flow_cache_seconds)
+
+
 async def news_poll_loop(app_state: Any) -> None:
     """Poll the Telegram previews and push new posts over the quotes WS.
 
@@ -250,7 +264,9 @@ async def news_poll_loop(app_state: Any) -> None:
         try:
             with polling_cycle(app_state, "news_task"):
                 new_items = await app_state.news_service.refresh()
-                if new_items:
+                has_changes = getattr(app_state.news_service, "has_unbroadcast_changes", None)
+                should_broadcast = bool(new_items) or (callable(has_changes) and has_changes())
+                if should_broadcast:
                     feed = app_state.news_service.feed_payload()
                     await app_state.connection_manager.broadcast(
                         {
@@ -258,6 +274,9 @@ async def news_poll_loop(app_state: Any) -> None:
                             "data": {**feed, "map": app_state.news_service.map_payload()},
                         }
                     )
+                    mark_broadcast = getattr(app_state.news_service, "mark_broadcast", None)
+                    if callable(mark_broadcast):
+                        mark_broadcast()
         except asyncio.CancelledError:
             raise
         except Exception:
@@ -406,11 +425,14 @@ def _discard_payload_task(
 
 
 def _board_payload(app_state: Any, groups: Any, grouped: Any) -> dict[str, object]:
-    overview, summaries = app_state.daily_board_service.build_board(groups, grouped)
-    payload = grouped_quotes_payload(groups, grouped, summaries=summaries)
     hyperliquid = app_state.providers.get("hyperliquid")
     tape = hyperliquid.crypto_tape_cached() if isinstance(hyperliquid, HyperliquidProvider) else []
-    overview["crypto_breadth"] = crypto_breadth_metrics(tape)
+    crypto_breadth = crypto_breadth_metrics(tape)
+    overview, summaries = app_state.daily_board_service.build_board(
+        groups, grouped, crypto_breadth=crypto_breadth
+    )
+    payload = grouped_quotes_payload(groups, grouped, summaries=summaries)
+    overview["crypto_breadth"] = crypto_breadth
     macro = macro_payload(grouped.get(MACRO_TAPE_GROUP_NAME, []))
     sofr_service = getattr(app_state, "sofr_service", None)
     if isinstance(sofr_service, SOFRService):

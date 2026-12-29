@@ -153,6 +153,8 @@ class CryptoEtfFlowService:
                 markdown = _fetch_markdown(url)
                 rows = parse_farside_table(markdown)
                 payload = summarize_flow_asset(symbol, name, rows) if rows else None
+                if payload is not None and not payload["rows"]:
+                    payload = None
             except Exception:
                 payload = None
             return index, payload
@@ -293,7 +295,7 @@ def summarize_flow_asset(
 ) -> dict[str, object]:
     rows = sorted(rows, key=lambda item: str(item["date"]))
     populated_rows = [row for row in rows if _is_populated_flow_row(row)]
-    summary_rows = populated_rows or rows
+    summary_rows = populated_rows
     latest = summary_rows[-1] if summary_rows else None
     latest_etf_flows = latest["etf_flows"] if latest else []
 

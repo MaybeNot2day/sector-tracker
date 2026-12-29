@@ -88,7 +88,13 @@ class MarketDataOptionsService:
         clean_symbol = symbol.strip().upper()
         async with self._symbol_lock(clean_symbol):
             expirations = await self._get_expirations(clean_symbol)
-            selected = _select_expiration(expirations, expiration)
+            try:
+                selected = _select_expiration(expirations, expiration)
+            except OptionsDataError as exc:
+                if expiration is not None or exc.code != "options_no_active_expiration":
+                    raise
+                expirations = await self._get_expirations(clean_symbol, force=True)
+                selected = _select_expiration(expirations, expiration)
             cache_key = (clean_symbol, selected)
             cached = self._snapshot_cache.get(cache_key)
             if cached is not None and monotonic() - cached[0] < self.cache_seconds:
@@ -125,10 +131,15 @@ class MarketDataOptionsService:
                     updated_at=updated_at,
                 )
             except OptionsDataError as exc:
+                now = monotonic()
+                self._failure_until = {
+                    key: entry for key, entry in self._failure_until.items() if now < entry[0]
+                }
                 self._failure_until[cache_key] = (
-                    monotonic() + self.FAILURE_COOLDOWN_SECONDS,
+                    now + self.FAILURE_COOLDOWN_SECONDS,
                     exc.code,
                 )
+                _evict_oldest(self._failure_until, self.SNAPSHOT_CACHE_MAX)
                 if cached is None:
                     raise
                 payload = dict(cached[1])
@@ -160,12 +171,16 @@ class MarketDataOptionsService:
             await self._client.aclose()
             self._client = None
 
-    async def _get_expirations(self, symbol: str) -> list[str]:
+    async def _get_expirations(self, symbol: str, *, force: bool = False) -> list[str]:
         cached = self._expirations_cache.get(symbol)
-        if cached is not None and monotonic() - cached[0] < self.EXPIRATIONS_CACHE_SECONDS:
+        if (
+            not force
+            and cached is not None
+            and monotonic() - cached[0] < self.EXPIRATIONS_CACHE_SECONDS
+        ):
             return cached[1]
         cooldown = self._expiration_failure_until.get(symbol)
-        if cooldown is not None and monotonic() < cooldown[0]:
+        if not force and cooldown is not None and monotonic() < cooldown[0]:
             if cached is not None:
                 return cached[1]
             error = cooldown[1]
@@ -388,7 +403,10 @@ def _select_expiration(expirations: list[str], requested: str | None) -> str:
     # After the 16:00 ET close today's expiration has stopped trading.
     first_open = now.date() + timedelta(days=1 if now.hour >= _EXPIRY_CLOSE_HOUR else 0)
     earliest = first_open.isoformat()
-    return next((value for value in expirations if value >= earliest), expirations[0])
+    active = next((value for value in expirations if value >= earliest), None)
+    if active is None:
+        raise OptionsDataError("options_no_active_expiration", status_code=404)
+    return active
 
 
 def _is_device_lock(message: str) -> bool:

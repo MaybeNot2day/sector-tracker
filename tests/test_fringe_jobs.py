@@ -344,11 +344,11 @@ def test_book_fetch_authenticates_machine_reads_and_rejects_malformed_payload(
     monkeypatch.setattr(stats, "load_config", lambda: {"EDIT_TOKEN": "machine-secret"})
     bodies = iter([b'{"open": [], "closed": [], "summary": {"portfolio": {}}}', b'[]'])
 
-    def urlopen(request: Any, **kwargs: Any) -> Any:
+    def fake_open(request: Any, *, timeout: float) -> Any:
         assert request.get_header("X-edit-token") == "machine-secret"
         return io.BytesIO(next(bodies))
 
-    monkeypatch.setattr(stats.urllib.request, "urlopen", urlopen)
+    monkeypatch.setattr(stats, "open_board_request", fake_open)
     assert stats.fetch_book("https://board.test")["open"] == []
     with pytest.raises(ValueError, match="malformed Fringe book"):
         stats.fetch_book("https://board.test")

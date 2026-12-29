@@ -18,6 +18,7 @@ Config lives in ~/.config/sector-tracker/uploader.env (KEY=VALUE lines):
 
 from __future__ import annotations
 
+import http.client
 import json
 import re
 import sys
@@ -26,7 +27,7 @@ import urllib.parse
 import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import cast
+from typing import Any, cast
 
 CONFIG_PATH = Path.home() / ".config/sector-tracker/uploader.env"
 BASE_URL = "https://pcpartpicker.com"
@@ -114,6 +115,32 @@ def fetch_category(slug: str, label: str) -> dict[str, object] | None:
     return {"slug": slug, "label": label, "url": url, "charts": charts}
 
 
+class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Refuse redirects on authenticated requests so X-Edit-Token cannot leak."""
+
+    def redirect_request(
+        self,
+        req: urllib.request.Request,
+        fp: Any,
+        code: int,
+        msg: str,
+        headers: http.client.HTTPMessage,
+        newurl: str,
+    ) -> urllib.request.Request | None:
+        raise urllib.error.HTTPError(
+            req.full_url,
+            code,
+            "redirects are disallowed for authenticated board requests",
+            headers,
+            fp,
+        )
+
+
+def open_board_request(request: urllib.request.Request, *, timeout: float) -> Any:
+    opener = urllib.request.build_opener(_NoRedirectHandler())
+    return opener.open(request, timeout=timeout)
+
+
 def push(board_url: str, edit_token: str, payload: dict[str, object]) -> None:
     if not _is_secure_board_url(board_url):
         raise ValueError("BOARD_URL must use HTTPS (HTTP is allowed only for localhost)")
@@ -123,7 +150,7 @@ def push(board_url: str, edit_token: str, payload: dict[str, object]) -> None:
         headers={"Content-Type": "application/json", "X-Edit-Token": edit_token},
         method="POST",
     )
-    with urllib.request.urlopen(request, timeout=REQUEST_TIMEOUT) as response:
+    with open_board_request(request, timeout=REQUEST_TIMEOUT) as response:
         print(response.read().decode("utf-8", "replace"))
 
 

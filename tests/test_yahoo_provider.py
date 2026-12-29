@@ -364,3 +364,16 @@ def test_krx_history_without_fx_never_returns_native_bars(
     )
     monkeypatch.setattr(yahoo_module, "_get_raw_history_sync", lambda *args: [])
     assert yahoo_module._bars_with_usd_display(asset, [native], "1d", "1y") == []
+
+
+def test_matching_fx_rate_uses_backward_as_of_join_and_max_age() -> None:
+    from datetime import timedelta
+
+    t0 = datetime(2026, 12, 1, tzinfo=UTC)
+    rates = [(t0, 1000.0), (t0 + timedelta(days=3), 1500.0)]
+    # Between day 0 and day 3: must pick day 0 (1000.0), NEVER future day 3 (1500.0).
+    assert yahoo_module._matching_fx_rate(t0 + timedelta(days=2), rates) == 1000.0
+    # Before first FX observation: must return None.
+    assert yahoo_module._matching_fx_rate(t0 - timedelta(days=1), rates) is None
+    # Past max_age: must return None.
+    assert yahoo_module._matching_fx_rate(t0 + timedelta(days=20), rates) is None

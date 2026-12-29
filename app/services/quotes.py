@@ -529,28 +529,41 @@ def grouped_quotes_payload(
     summaries: dict[str, dict[str, object]] | None = None,
 ) -> dict[str, object]:
     summaries = summaries or {}
-    return {
-        "groups": [
+    payload_groups: list[dict[str, object]] = []
+    for group in groups:
+        quotes = grouped_quotes.get(group.name, [])
+        by_identity = {
+            (quote.symbol.upper(), quote.asset_type): quote for quote in quotes
+        }
+        by_symbol = {quote.symbol.upper(): quote for quote in quotes}
+        assets_payload: list[dict[str, object]] = []
+        for asset in group.assets:
+            symbol_key = asset.symbol.upper()
+            quote = by_identity.get((symbol_key, asset.type))
+            if quote is None:
+                candidate = by_symbol.get(symbol_key)
+                if candidate is not None and candidate.symbol.upper() == symbol_key:
+                    quote = candidate
+            if quote is None:
+                continue
+            assets_payload.append(
+                {
+                    "symbol": asset.symbol,
+                    "name": asset.name,
+                    "type": asset.type,
+                    "exchange": asset.exchange,
+                    "quote": quote_payload(quote),
+                    "summary": summaries.get(asset.symbol, {}),
+                }
+            )
+        payload_groups.append(
             {
                 "name": group.name,
                 "category": group_category(group),
-                "assets": [
-                    {
-                        "symbol": asset.symbol,
-                        "name": asset.name,
-                        "type": asset.type,
-                        "exchange": asset.exchange,
-                        "quote": quote_payload(quote),
-                        "summary": summaries.get(asset.symbol, {}),
-                    }
-                    for asset, quote in zip(
-                        group.assets, grouped_quotes.get(group.name, []), strict=False
-                    )
-                ],
+                "assets": assets_payload,
             }
-            for group in groups
-        ]
-    }
+        )
+    return {"groups": payload_groups}
 
 
 def quote_payload(quote: Quote) -> dict[str, object]:

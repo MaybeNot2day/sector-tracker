@@ -160,7 +160,7 @@ async def test_daily_warmer_calls_provider_with_current_day_cached_history(tmp_p
     asset = AssetConfig("SPY", "etf", "yahoo")
     groups = [GroupConfig("TEST", [asset])]
     bar = Bar("SPY", "yahoo", "1d", now, 100.0, 110.0, 90.0, 100.0)
-    db.save_bars(path, [bar], fetched_at=now)
+    db.save_bars(path, [bar], fetched_at=now, covered_start=now - timedelta(days=366))
 
     class CorrectingProvider(QuoteProvider):
         name = "yahoo"
@@ -226,3 +226,36 @@ async def test_earnings_warm_loop_keeps_the_eastern_week_on_friday_evening(
         await scheduler.earnings_warm_loop(state)
 
     assert weeks == [date(2026, 8, 17)]
+
+
+@pytest.mark.asyncio
+async def test_crypto_etf_flows_loop_calls_service_and_survives_errors(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls = 0
+
+    class FlowService:
+        async def get_flows(self) -> dict[str, object]:
+            nonlocal calls
+            calls += 1
+            if calls == 1:
+                raise RuntimeError("farside down")
+            return {"status": "ok"}
+
+    sleeps = 0
+
+    async def fake_sleep(seconds: float) -> None:
+        nonlocal sleeps
+        sleeps += 1
+        if sleeps >= 3:
+            raise asyncio.CancelledError
+
+    monkeypatch.setattr(scheduler.asyncio, "sleep", fake_sleep)
+    state = SimpleNamespace(
+        crypto_etf_flow_service=FlowService(),
+        settings=SimpleNamespace(crypto_etf_flow_cache_seconds=900),
+    )
+    with pytest.raises(asyncio.CancelledError):
+        await scheduler.crypto_etf_flows_loop(state)
+
+    assert calls == 2

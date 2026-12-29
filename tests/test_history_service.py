@@ -101,6 +101,7 @@ async def test_fresh_cached_daily_bars_skip_live_providers(tmp_path: Path) -> No
         database,
         [_daily_bar("SPY", now - timedelta(days=2)), _daily_bar("SPY", now)],
         fetched_at=now,
+        covered_start=now - timedelta(days=366),
     )
     provider = CountingHistoryProvider()
     service = HistoryService(database, {"yahoo": provider})
@@ -270,7 +271,12 @@ async def test_daily_fetch_freshness_is_not_the_session_start(tmp_path: Path) ->
     ]
     now = datetime.now(UTC)
     closed_session = _daily_bar("SPY", now - timedelta(days=3))
-    db.save_bars(database, [closed_session], fetched_at=now)
+    db.save_bars(
+        database,
+        [closed_session],
+        fetched_at=now,
+        covered_start=now - timedelta(days=366),
+    )
     provider = CountingHistoryProvider()
     service = HistoryService(database, {"yahoo": provider})
 
@@ -284,11 +290,50 @@ async def test_daily_fetch_freshness_is_not_the_session_start(tmp_path: Path) ->
 
 
 @pytest.mark.asyncio
+async def test_short_range_fetch_does_not_satisfy_long_range_cache(tmp_path: Path) -> None:
+    database = tmp_path / "board.sqlite3"
+    now = datetime.now(UTC)
+    groups = [GroupConfig("TEST", [AssetConfig("SPY", "etf", "yahoo")])]
+
+    class RangeAwareProvider(CountingHistoryProvider):
+        def __init__(self) -> None:
+            super().__init__()
+            self.ranges: list[str] = []
+
+        async def get_history(
+            self, asset: AssetConfig, *, interval: str, range_: str
+        ) -> list[Bar]:
+            self.calls += 1
+            self.ranges.append(range_)
+            if range_ == "1d":
+                return [_daily_bar(asset.symbol, now, 100.0)]
+            return [
+                _daily_bar(asset.symbol, now - timedelta(days=200), 90.0),
+                _daily_bar(asset.symbol, now, 100.0),
+            ]
+
+    provider = RangeAwareProvider()
+    service = HistoryService(database, {"yahoo": provider})
+
+    short_bars = await service.get_history(groups, "SPY", interval="1d", range_="1d")
+    long_bars = await service.get_history(groups, "SPY", interval="1d", range_="1y")
+
+    assert len(short_bars) == 1
+    assert len(long_bars) == 2
+    assert provider.ranges == ["1d", "1y"]
+
+
+@pytest.mark.asyncio
 async def test_forced_refresh_bypasses_memory_and_current_day_sqlite(tmp_path: Path) -> None:
     database = tmp_path / "board.sqlite3"
     now = datetime.now(UTC)
     groups = [GroupConfig("TEST", [AssetConfig("SPY", "etf", "yahoo")])]
-    db.save_bars(database, [_daily_bar("SPY", now)], fetched_at=now)
+    db.save_bars(
+        database,
+        [_daily_bar("SPY", now)],
+        fetched_at=now,
+        covered_start=now - timedelta(days=366),
+    )
 
     class CorrectingProvider(CountingHistoryProvider):
         async def get_history(
@@ -316,7 +361,12 @@ async def test_history_memory_cache_observes_same_timestamp_correction_and_delet
     database = tmp_path / "board.sqlite3"
     now = datetime.now(UTC)
     groups = [GroupConfig("TEST", [AssetConfig("SPY", "etf", "yahoo")])]
-    db.save_bars(database, [_daily_bar("SPY", now)], fetched_at=now)
+    db.save_bars(
+        database,
+        [_daily_bar("SPY", now)],
+        fetched_at=now,
+        covered_start=now - timedelta(days=366),
+    )
     service = HistoryService(database, {"yahoo": EmptyHistoryProvider()})
     assert (await service.get_history(groups, "SPY", interval="1d", range_="1y"))[0].close == 100.0
     db.save_bars(database, [_daily_bar("SPY", now, 105.0)], fetched_at=now)

@@ -309,7 +309,8 @@ class EarningsCalendarService:
         ranking_fallback = False
         for day, rows in zip(days, day_rows, strict=True):
             ordered = sorted(rows, key=lambda row: _rank_key(row, held))
-            top = ordered[:DETAILED_PER_DAY]
+            # Shallow-copy cached dicts so per-request enrichment never mutates _day_cache.
+            top = [dict(row) for row in ordered[:DETAILED_PER_DAY]]
             ranking_fallback = ranking_fallback or any(row["market_cap"] is None for row in top)
             detailed.extend((day, row) for row in top)
             payload_days.append(
@@ -370,7 +371,15 @@ class EarningsCalendarService:
         except Exception:
             # Stale-on-error: a Nasdaq hiccup must not blank the calendar.
             logger.warning("earnings calendar fetch failed for %s", key, exc_info=True)
+            self._day_failed_at = {
+                failed_key: ts
+                for failed_key, ts in self._day_failed_at.items()
+                if now - ts < FAILURE_RETRY_SECONDS
+            }
             self._day_failed_at[key] = now
+            while len(self._day_failed_at) > 64:
+                oldest_key = min(self._day_failed_at, key=lambda k: self._day_failed_at[k])
+                del self._day_failed_at[oldest_key]
             return cached[1] if cached is not None else []
         if cached is not None:
             # Nasdaq reports "time not supplied" for dates already past; keep

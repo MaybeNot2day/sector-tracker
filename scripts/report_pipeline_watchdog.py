@@ -23,6 +23,7 @@ from vault_report_uploader import (
     content_hash,
     load_config,
     load_state,
+    open_board_request,
     validate_report_body,
 )
 
@@ -57,7 +58,7 @@ def _get_json(url: str) -> dict[str, Any]:
         url,
         headers={"Accept": "application/json", "X-Edit-Token": load_config().get("EDIT_TOKEN", "")},
     )
-    with urllib.request.urlopen(request, timeout=REQUEST_TIMEOUT) as response:  # nosec B310
+    with open_board_request(request, timeout=REQUEST_TIMEOUT) as response:
         payload = json.loads(response.read().decode("utf-8"))
     if not isinstance(payload, dict):
         raise ValueError("malformed dashboard JSON payload")

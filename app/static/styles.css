@@ -911,6 +911,14 @@ h1 {
   animation: breathe 2.8s ease-in-out infinite;
 }
 
+.state-dot.partial {
+  background: #f59e0b;
+}
+
+.live-badge[data-freshness="partial"] {
+  border-color: color-mix(in srgb, #f59e0b 45%, var(--line));
+}
+
 .state-dot.error,
 .status-strip.error .status-pulse {
   background: var(--red);
@@ -1123,8 +1131,105 @@ h1 {
 
 .catalyst-more {
   margin-left: auto;
+  border: 0;
   border-left: 1px solid var(--line);
+  background: transparent;
   color: var(--muted);
+  cursor: pointer;
+  font-family: var(--font-mono);
+}
+
+.catalyst-more:hover,
+.catalyst-more:focus-visible {
+  background: var(--surface-selected);
+  color: var(--text);
+  outline: none;
+}
+
+.catalyst-release {
+  padding: 1px 6px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--surface);
+  color: var(--muted-strong);
+  font-family: var(--font-mono);
+  font-size: 9px;
+  font-style: normal;
+  white-space: nowrap;
+}
+
+.catalyst-release.positive {
+  border-color: color-mix(in srgb, var(--green) 45%, var(--line));
+  color: var(--green);
+}
+
+.catalyst-release.negative {
+  border-color: color-mix(in srgb, var(--red) 45%, var(--line));
+  color: var(--red);
+}
+
+.catalyst-drawer {
+  max-height: 320px;
+  overflow: auto;
+  border-bottom: 1px solid var(--line);
+  background: var(--surface);
+}
+
+.catalyst-drawer[hidden] {
+  display: none;
+}
+
+.catalyst-drawer-wrap {
+  overflow-x: auto;
+}
+
+.catalyst-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 11px;
+}
+
+.catalyst-table th,
+.catalyst-table td {
+  padding: 6px 12px;
+  border-bottom: 1px solid var(--line-soft);
+  text-align: left;
+  white-space: nowrap;
+}
+
+.catalyst-table th {
+  position: sticky;
+  top: 0;
+  background: var(--surface-raised);
+  color: var(--muted);
+  font-family: var(--font-mono);
+  font-size: 9px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+.catalyst-table td.mono {
+  font-family: var(--font-mono);
+}
+
+.catalyst-table td.dim {
+  color: var(--muted);
+}
+
+.catalyst-table td.num,
+.catalyst-table th.num {
+  text-align: right;
+  font-family: var(--font-mono);
+}
+
+.catalyst-table a {
+  color: var(--accent);
+  text-decoration: none;
+}
+
+.catalyst-table a:hover {
+  text-decoration: underline;
 }
 
 .catalyst-items {
@@ -2788,6 +2893,44 @@ h1 {
 .earnings-tools {
   align-items: center;
   justify-content: space-between;
+}
+
+.earnings-nav-wrap {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.earnings-nav {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.earnings-clickable {
+  cursor: pointer;
+}
+
+.earnings-clickable:hover,
+.earnings-clickable:focus-visible {
+  background: var(--surface-selected);
+  outline: none;
+}
+
+.ai-ticker-open {
+  border: 0;
+  padding: 0;
+  background: transparent;
+  color: var(--accent);
+  font: inherit;
+  cursor: pointer;
+}
+
+.ai-ticker-open:hover,
+.ai-ticker-open:focus-visible {
+  text-decoration: underline;
+  outline: none;
 }
 
 .earnings-grid {
@@ -5185,6 +5328,14 @@ h1 {
 @media (max-width: 1050px) {
 
   .topbar-actions .live-badge {
+    display: inline-flex;
+    min-width: 34px;
+    padding: 0 9px;
+    justify-content: center;
+  }
+
+  .topbar-actions .live-badge #feed-mode,
+  .topbar-actions .live-badge .live-freshness {
     display: none;
   }
 
@@ -5295,8 +5446,21 @@ h1 {
     padding: 7px 5px;
   }
 
-  .toolbar-button span,
+  .toolbar-button span {
+    display: none;
+  }
+
   .live-badge {
+    display: inline-flex;
+    width: 44px;
+    min-width: 44px;
+    min-height: 44px;
+    padding: 0;
+    justify-content: center;
+  }
+
+  .live-badge #feed-mode,
+  .live-badge .live-freshness {
     display: none;
   }
 

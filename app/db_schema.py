@@ -5,7 +5,7 @@ from datetime import UTC, datetime
 from secrets import randbits
 
 # Version 1 adopts pre-versioned databases without rebuilding their tables.
-SCHEMA_VERSION = 6
+SCHEMA_VERSION = 7
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS latest_quotes (
@@ -326,6 +326,12 @@ def initialize_schema(conn: sqlite3.Connection) -> None:
         # index points. A real day prices hundreds of models.
         conn.execute("DELETE FROM ai_token_index WHERE model_count < 100")
         conn.execute("PRAGMA user_version = 6")
+    if version < 7:
+        _ensure_column(conn, "bar_refreshes", "covered_start", "TEXT")
+        _ensure_column(conn, "fringe_ideas", "provider", "TEXT")
+        _ensure_column(conn, "fringe_ideas", "asset_type", "TEXT")
+        _add_interval_bar_revisions(conn)
+        conn.execute("PRAGMA user_version = 7")
     # Also quarantine corrupt rows introduced outside the provider path. The
     # delete trigger participates in this transaction and invalidates readers.
     _quarantine_invalid_bars(conn)
@@ -381,17 +387,49 @@ def _add_history_metadata(conn: sqlite3.Connection) -> None:
     # A per-file epoch also invalidates a service cache when the database file
     # is replaced by a new initialized database with the same number of bars.
     conn.execute("INSERT INTO bars_state VALUES (1, ?)", (randbits(62),))
-    for operation in ("INSERT", "UPDATE", "DELETE"):
-        conn.execute(
-            f"CREATE TRIGGER bars_revision_{operation.lower()} AFTER {operation} ON bars "
-            "BEGIN UPDATE bars_state SET revision = revision + 1 WHERE id = 1; END"
-        )
     conn.execute(
         "CREATE TABLE bar_refreshes ("
         "symbol TEXT NOT NULL, provider TEXT NOT NULL, interval TEXT NOT NULL,"
         "fetched_at TEXT NOT NULL, newest_timestamp TEXT NOT NULL,"
         "PRIMARY KEY (symbol, provider, interval))"
     )
+    _create_bar_revision_triggers(conn, include_interval=False)
+
+
+def _add_interval_bar_revisions(conn: sqlite3.Connection) -> None:
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS bars_interval_revisions ("
+        "interval TEXT PRIMARY KEY, revision INTEGER NOT NULL)"
+    )
+    epoch = int(conn.execute("SELECT revision FROM bars_state WHERE id = 1").fetchone()[0])
+    conn.execute(
+        "INSERT OR IGNORE INTO bars_interval_revisions (interval, revision)"
+        " VALUES ('__epoch__', ?)",
+        (epoch,),
+    )
+    for row in conn.execute("SELECT DISTINCT interval FROM bars"):
+        conn.execute(
+            "INSERT OR IGNORE INTO bars_interval_revisions (interval, revision) VALUES (?, 0)",
+            (str(row[0]),),
+        )
+    _create_bar_revision_triggers(conn, include_interval=True)
+
+
+def _create_bar_revision_triggers(conn: sqlite3.Connection, *, include_interval: bool) -> None:
+    for operation in ("INSERT", "UPDATE", "DELETE"):
+        name = f"bars_revision_{operation.lower()}"
+        conn.execute(f"DROP TRIGGER IF EXISTS {name}")
+        interval_sql = ""
+        if include_interval:
+            ref = "OLD.interval" if operation == "DELETE" else "NEW.interval"
+            interval_sql = (
+                f" INSERT INTO bars_interval_revisions (interval, revision) VALUES ({ref}, 1)"
+                " ON CONFLICT(interval) DO UPDATE SET revision = revision + 1;"
+            )
+        conn.execute(
+            f"CREATE TRIGGER {name} AFTER {operation} ON bars "
+            f"BEGIN UPDATE bars_state SET revision = revision + 1 WHERE id = 1;{interval_sql} END"
+        )
 
 
 def _seed_key_date_sources(conn: sqlite3.Connection) -> None:

@@ -38,7 +38,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, cast
 
-from vault_report_uploader import _is_secure_board_url, load_config
+from vault_report_uploader import _is_secure_board_url, load_config, open_board_request
 
 STATE_PATH = Path.home() / ".local/state/sector-tracker/stop-monitor.json"
 HERMES_BIN = Path.home() / ".local/bin/hermes"
@@ -69,7 +69,7 @@ def fetch_book(base_url: str) -> dict[str, Any]:
         base_url + "/api/fringe",
         headers={"Accept": "application/json", "X-Edit-Token": load_config().get("EDIT_TOKEN", "")},
     )
-    with urllib.request.urlopen(request, timeout=REQUEST_TIMEOUT) as response:  # nosec B310
+    with open_board_request(request, timeout=REQUEST_TIMEOUT) as response:
         return cast(dict[str, Any], json.loads(response.read().decode("utf-8")))
 
 
@@ -83,7 +83,7 @@ def close_position(base_url: str, token: str, idea_id: int, reason: str) -> dict
         method="POST",
         headers={"Content-Type": "application/json", "X-Edit-Token": token},
     )
-    with urllib.request.urlopen(request, timeout=REQUEST_TIMEOUT) as response:  # nosec B310
+    with open_board_request(request, timeout=REQUEST_TIMEOUT) as response:
         return cast(dict[str, Any], json.loads(response.read().decode("utf-8")))
 
 
@@ -177,13 +177,16 @@ def run() -> int:
         target_price = idea.get("target_price")
         entry = idea.get("entry_price")
         pct = idea.get("unrealized_pct")
+        stored = trailed.get(key)
+        if isinstance(stored, int | float):
+            # Preserve any ratcheted trailing stop even if this tick lacks a mark.
+            next_trail[key] = float(stored)
         if not isinstance(last, int | float):
             continue
 
         declared = float(stop) if isinstance(stop, int | float) else None
         trail_level: float | None = None
         if declared is not None and isinstance(entry, int | float):
-            stored = trailed.get(key)
             level = trail_stop(
                 direction,
                 float(entry),
@@ -239,6 +242,7 @@ def run() -> int:
             item = result.get("closed") or {}
             closed += 1
             fired = True
+            next_trail.pop(key, None)
             exit_price = item.get("exit_price")
             usd = item.get("realized_usd")
             realized_pct = item.get("realized_pct")

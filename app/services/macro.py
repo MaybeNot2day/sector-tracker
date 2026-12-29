@@ -1,8 +1,15 @@
 from __future__ import annotations
 
+from app.config import MACRO_TAPE_GROUP_NAME
 from app.models import AssetConfig, GroupConfig, Quote
 
-MACRO_TAPE_GROUP_NAME = "MACRO_TAPE"
+__all__ = [
+    "MACRO_TAPE_GROUP",
+    "MACRO_TAPE_GROUP_NAME",
+    "macro_payload",
+    "vix_read",
+    "with_macro_group",
+]
 
 # Context symbols polled alongside the watchlists but excluded from the
 # universe, breadth, and Markets grid. ^TNX quotes the 10Y yield x10.

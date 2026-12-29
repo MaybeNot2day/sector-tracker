@@ -86,8 +86,12 @@ def test_nightly_run_verifies_compresses_and_rotates(
     backup_dir.mkdir()
     for day in range(1, 5):  # stale snapshots beyond keep=3 get pruned
         (backup_dir / f"board-2026-06-0{day}.sqlite3.gz").write_bytes(b"old")
+        (backup_dir / f"watchlists-2026-06-0{day}.json").write_bytes(b'{"groups": []}')
     alerts: list[str] = []
     monkeypatch.setattr(backup, "fetch_snapshot", lambda base, token: payload)
+    monkeypatch.setattr(
+        backup, "fetch_watchlist", lambda base, token: b'{"groups": [{"name": "CORE"}]}'
+    )
     monkeypatch.setattr(backup, "send_alert", lambda target, msg: alerts.append(msg))
     monkeypatch.setattr(
         backup,
@@ -107,6 +111,11 @@ def test_nightly_run_verifies_compresses_and_rotates(
     assert gzip.decompress(archive.read_bytes()).startswith(b"SQLite format 3")
     kept = sorted(p.name for p in backup_dir.glob("board-*.sqlite3.gz"))
     assert len(kept) == 3 and kept[-1] == archive.name
+    wl_archive = backup_dir / f"watchlists-{today}.json"
+    assert wl_archive.exists()
+    assert wl_archive.read_bytes() == b'{"groups": [{"name": "CORE"}]}'
+    kept_wl = sorted(p.name for p in backup_dir.glob("watchlists-*.json"))
+    assert len(kept_wl) == 3 and kept_wl[-1] == wl_archive.name
     assert not list(backup_dir.glob("*.partial"))
     assert alerts == []
 

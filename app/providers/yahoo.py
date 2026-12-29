@@ -9,7 +9,7 @@ import subprocess
 from collections.abc import Iterable, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from threading import Lock
 from time import monotonic, sleep
 from typing import Any, cast
@@ -325,8 +325,16 @@ def _bars_with_usd_display(
         # This series is persisted in USD. Returning KRW here contaminates
         # both charts and every later cached calculation during an FX outage.
         return []
-    converted = [_bar_to_usd(bar, _matching_fx_rate(bar.timestamp, fx_rates)) for bar in bars]
-    return [bar for bar in converted if is_valid_bar(bar)]
+    fx_timestamps = [item[0] for item in fx_rates]
+    converted: list[Bar] = []
+    for bar in bars:
+        rate = _matching_fx_rate(bar.timestamp, fx_rates, timestamps=fx_timestamps)
+        if rate is None:
+            continue
+        usd_bar = _bar_to_usd(bar, rate)
+        if is_valid_bar(usd_bar):
+            converted.append(usd_bar)
+    return converted
 
 
 def _asset_listing_currency(asset: AssetConfig) -> str | None:
@@ -337,22 +345,36 @@ def _asset_listing_currency(asset: AssetConfig) -> str | None:
 
 
 def _fx_rates(fx_bars: list[Bar]) -> list[tuple[datetime, float]]:
-    return [
+    rates = [
         (bar.timestamp, bar.close) for bar in fx_bars if bar.close > 0 and math.isfinite(bar.close)
     ]
+    rates.sort(key=lambda item: item[0])
+    return rates
 
 
-def _matching_fx_rate(timestamp: datetime, rates: list[tuple[datetime, float]]) -> float:
-    timestamps = [item[0] for item in rates]
-    index = bisect.bisect_left(timestamps, timestamp)
-    candidates = []
-    if index < len(rates):
-        candidates.append(rates[index])
-    if index > 0:
-        candidates.append(rates[index - 1])
-    if not candidates:
-        candidates.append(rates[0])
-    return min(candidates, key=lambda item: abs((item[0] - timestamp).total_seconds()))[1]
+_MAX_FX_AGE = timedelta(days=7)
+
+
+def _matching_fx_rate(
+    timestamp: datetime,
+    rates: list[tuple[datetime, float]],
+    *,
+    timestamps: list[datetime] | None = None,
+    max_age: timedelta = _MAX_FX_AGE,
+) -> float | None:
+    """Backward as-of join: latest FX rate at or before `timestamp` within max_age."""
+    if not rates:
+        return None
+    if timestamps is None:
+        rates = sorted(rates, key=lambda item: item[0])
+        timestamps = [item[0] for item in rates]
+    index = bisect.bisect_right(timestamps, timestamp) - 1
+    if index < 0:
+        return None
+    rate_ts, rate = rates[index]
+    if timestamp - rate_ts > max_age:
+        return None
+    return rate
 
 
 def _bar_to_usd(bar: Bar, fx_rate: float) -> Bar:

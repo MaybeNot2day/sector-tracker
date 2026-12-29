@@ -96,3 +96,43 @@ async def test_loop_survives_refresh_exception_and_keeps_polling(
     assert manager.broadcasts[0]["data"]["map"] == service.map
     assert service.payload_calls == 1
     assert service.map_calls == 1
+
+
+@pytest.mark.asyncio
+async def test_news_loop_broadcasts_unbroadcast_changes_after_http_refresh(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from app.services.news import NewsService
+
+    service = NewsService(["chan"], cache_seconds=15)
+    html = (
+        '<div data-post="chan/1"><div class="tgme_widget_message_text">Hello</div>'
+        '<time datetime="2026-12-22T12:00:00+00:00"></time></div>'
+    )
+
+    async def fake_fetch(channel: str) -> str:
+        return html
+
+    monkeypatch.setattr(service, "_fetch_channel", fake_fetch)
+    await service.get_feed()
+    assert service.has_unbroadcast_changes() is True
+
+    manager = StubConnectionManager()
+    state = SimpleNamespace(
+        news_service=service,
+        connection_manager=manager,
+        settings=SimpleNamespace(news_poll_seconds=15),
+    )
+    sleeps = 0
+
+    async def fake_sleep(seconds: float) -> None:
+        nonlocal sleeps
+        sleeps += 1
+        if sleeps >= 2:
+            raise asyncio.CancelledError
+
+    monkeypatch.setattr(asyncio, "sleep", fake_sleep)
+    with pytest.raises(asyncio.CancelledError):
+        await scheduler.news_poll_loop(state)
+    assert len(manager.broadcasts) == 1
+    assert service.has_unbroadcast_changes() is False

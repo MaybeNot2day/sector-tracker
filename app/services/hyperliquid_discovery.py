@@ -8,14 +8,16 @@ from pathlib import Path
 from typing import Any
 
 from app import db
+from app.config import AUTO_GROUP_NAMES, CRYPTO_GROUP_NAME, XYZ_GROUP_NAME
 from app.models import AssetConfig, GroupConfig
 from app.providers.hyperliquid import HyperliquidProvider
 
-CRYPTO_GROUP_NAME = "HYPERLIQUID_NEW_CRYPTO"
-XYZ_GROUP_NAME = "HYPERLIQUID_NEW_XYZ"
-# Runtime discovery groups are Markets-grid only: they must never rank as
-# curated themes or count toward universe breadth/regime.
-AUTO_GROUP_NAMES = frozenset({CRYPTO_GROUP_NAME, XYZ_GROUP_NAME})
+__all__ = [
+    "AUTO_GROUP_NAMES",
+    "CRYPTO_GROUP_NAME",
+    "HyperliquidDiscoveryService",
+    "XYZ_GROUP_NAME",
+]
 
 
 class HyperliquidDiscoveryService:
@@ -57,11 +59,14 @@ class HyperliquidDiscoveryService:
     def merge_groups(self, base_groups: list[GroupConfig]) -> list[GroupConfig]:
         """Append read-only auto groups without introducing symbol collisions."""
         groups = list(base_groups)
+        existing_names = {" ".join(group.name.strip().split()).casefold() for group in base_groups}
         occupied = {asset.symbol for group in base_groups for asset in group.assets}
         for market_kind, group_name in (
             ("crypto", CRYPTO_GROUP_NAME),
             ("xyz", XYZ_GROUP_NAME),
         ):
+            if group_name.casefold() in existing_names:
+                continue
             assets: list[AssetConfig] = []
             for row in self._listings:
                 if row.get("market_kind") != market_kind:

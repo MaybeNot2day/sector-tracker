@@ -248,14 +248,22 @@ def test_daily_board_loads_without_page_errors_and_renders_core_sections(
     expect(theme_rows.nth(0)).to_be_visible()
     assert theme_rows.count() >= 1
 
-    # The compact ribbon excludes today's already-released CPI, then surfaces
-    # the next two actionable events without duplicating the full calendar.
+    # The compact ribbon keeps today's already-released CPI visible with its
+    # actual/forecast print, followed by upcoming events; clicking expands
+    # the full calendar table.
     catalyst_strip = page.locator("#catalyst-strip")
     expect(catalyst_strip).to_be_visible()
-    expect(catalyst_strip.locator(".catalyst-item")).to_have_count(2)
+    expect(catalyst_strip.locator(".catalyst-item")).to_have_count(3)
+    expect(catalyst_strip.locator(".catalyst-released")).to_have_count(1)
+    expect(catalyst_strip).to_contain_text("Act")
     expect(catalyst_strip).to_contain_text("Tomorrow · 08:30 ET")
     expect(catalyst_strip).to_contain_text("US Retail Sales")
     expect(catalyst_strip).to_contain_text("TSLA earnings")
+    catalyst_strip.locator(".catalyst-more").click()
+    expect(page.locator("#catalyst-drawer")).to_be_visible()
+    expect(page.locator("#catalyst-drawer tbody tr")).to_have_count(3)
+    page.keyboard.press("Escape")
+    expect(page.locator("#catalyst-drawer")).to_be_hidden()
 
     # Fringe Corner: Hermes' $10k paper book — equity heading from the
     # portfolio block, Kelly-sized notionals, direction chip, marked P&L,

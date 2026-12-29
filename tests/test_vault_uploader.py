@@ -895,3 +895,24 @@ def test_standalone_uploader_imports_installed_shared_grammar(tmp_path: Path) ->
     )
     assert result.returncode == 2
     assert "missing BOARD_URL/EDIT_TOKEN" in result.stderr
+
+
+def test_open_board_request_refuses_redirects() -> None:
+    import io
+    import urllib.request
+
+    handler = uploader._NoRedirectHandler()
+    req = urllib.request.Request(
+        "https://board.test/api/reports",
+        headers={"X-Edit-Token": "sekrit"},
+    )
+    with pytest.raises(urllib.error.HTTPError) as excinfo:
+        handler.redirect_request(
+            req,
+            io.BytesIO(b""),
+            302,
+            "Found",
+            {},  # type: ignore[arg-type]
+            "https://evil.example/steal",
+        )
+    assert excinfo.value.code == 302

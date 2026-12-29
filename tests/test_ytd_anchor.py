@@ -65,14 +65,23 @@ def test_prior_year_as_of_computes_that_years_ytd() -> None:
     assert _ytd_return(110.0, bars, datetime(2025, 7, 1, tzinfo=UTC)) == 10.0
 
 
-def test_history_starting_in_anchor_year_uses_first_close() -> None:
-    # New listing: no prior-year close exists, YTD runs from the first bar.
+def test_history_starting_in_anchor_year_returns_none() -> None:
+    # Partial in-year history has no prior-year close; never label a subset as YTD.
     bars = [
         _bar(datetime(2026, 3, 2, tzinfo=UTC), 50.0),
         _bar(datetime(2026, 7, 8, tzinfo=UTC), 60.0),
     ]
 
-    assert _ytd_return(62.0, bars, datetime(2026, 7, 9, tzinfo=UTC)) == 24.0
+    assert _ytd_return(62.0, bars, datetime(2026, 7, 9, tzinfo=UTC)) is None
+
+
+def test_history_with_stale_prior_year_gap_returns_none() -> None:
+    bars = [
+        _bar(datetime(2024, 12, 31, tzinfo=UTC), 50.0),
+        _bar(datetime(2026, 7, 8, tzinfo=UTC), 60.0),
+    ]
+
+    assert _ytd_return(62.0, bars, datetime(2026, 7, 9, tzinfo=UTC)) is None
 
 
 def test_missing_inputs_or_zero_reference_return_none() -> None:

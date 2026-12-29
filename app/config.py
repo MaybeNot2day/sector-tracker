@@ -10,6 +10,12 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from app.models import AssetConfig, AssetType, GroupCategory, GroupConfig, ProviderName
 
+MACRO_TAPE_GROUP_NAME = "MACRO_TAPE"
+CRYPTO_GROUP_NAME = "HYPERLIQUID_NEW_CRYPTO"
+XYZ_GROUP_NAME = "HYPERLIQUID_NEW_XYZ"
+AUTO_GROUP_NAMES = frozenset({CRYPTO_GROUP_NAME, XYZ_GROUP_NAME})
+RESERVED_GROUP_NAMES = frozenset({MACRO_TAPE_GROUP_NAME, *AUTO_GROUP_NAMES})
+
 
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")

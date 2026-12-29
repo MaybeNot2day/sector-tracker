@@ -18,7 +18,7 @@
         }
       } catch {}
     </script>
-    <link rel="stylesheet" href="/static/styles.css?v=c9ef17152228" />
+    <link rel="stylesheet" href="/static/styles.css?v=6047da128a68" />
   </head>
   <body>
     <aside id="news-panel" class="news-panel" aria-label="Live Telegram news" aria-hidden="true" inert>
@@ -220,6 +220,7 @@
 
     <div id="macro-strip" class="macro-strip" aria-label="Macro tape" hidden></div>
     <div id="catalyst-strip" class="catalyst-strip" aria-label="Next market catalysts" hidden></div>
+    <section id="catalyst-drawer" class="catalyst-drawer" aria-label="Full economic and market calendar" hidden></section>
 
 
     <main class="workspace">
@@ -434,7 +435,14 @@
 
       <section id="earnings-view" class="view-panel" role="tabpanel" aria-labelledby="earnings-tab" hidden>
         <div class="market-tools earnings-tools">
-          <span id="earnings-week" class="trends-note">Loading week</span>
+          <div class="earnings-nav-wrap">
+            <div class="earnings-nav" role="group" aria-label="Earnings week navigation">
+              <button id="earnings-prev" class="toolbar-button compact" type="button" title="Previous week" aria-label="Previous week">&lsaquo;</button>
+              <button id="earnings-today" class="toolbar-button compact" type="button" title="Current trading week">This week</button>
+              <button id="earnings-next" class="toolbar-button compact" type="button" title="Next week" aria-label="Next week">&rsaquo;</button>
+            </div>
+            <span id="earnings-week" class="trends-note">Loading week</span>
+          </div>
           <span class="trends-note earnings-legend"><em class="session-icon session-bmo" aria-hidden="true"></em> BMO · <em class="session-icon session-amc" aria-hidden="true"></em> AMC · <em class="session-icon session-tns" aria-hidden="true"></em> TNS · EST EPS consensus · IMPL. options-implied move (held) · LAST 4Q beat/miss</span>
         </div>
         <div id="earnings-board" class="earnings-grid">
@@ -638,6 +646,6 @@
 
     <div id="help-tooltip" class="help-tooltip" role="tooltip" hidden></div>
 
-    <script type="module" src="/static/app.js?v=6d1a8e67e8aa"></script>
+    <script type="module" src="/static/app.js?v=26f44747a03d"></script>
 
 </html>

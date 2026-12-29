@@ -313,11 +313,24 @@ def test_book_fetch_uses_machine_read_credentials(monkeypatch: pytest.MonkeyPatc
 
     monkeypatch.setattr(monitor, "load_config", lambda: {"EDIT_TOKEN": "machine-secret"})
 
-    def urlopen(request: Any, **kwargs: Any) -> Any:
+    def fake_open(request: Any, *, timeout: float) -> Any:
         assert request.get_header("X-edit-token") == "machine-secret"
         return io.BytesIO(b'{"open": []}')
 
-    monkeypatch.setattr(monitor.urllib.request, "urlopen", urlopen)
+    monkeypatch.setattr(monitor, "open_board_request", fake_open)
     assert monitor.fetch_book("https://board.test") == {"open": []}
     with pytest.raises(ValueError, match="must use HTTPS"):
         monitor.fetch_book("http://board.test")
+
+
+def test_missing_mark_preserves_ratcheted_trail_stop(wired: dict[str, Any]) -> None:
+    wired["book"]["open"] = [
+        _idea(id=9, entry_price=100.0, stop_price=90.0, last=120.0),  # +2R -> trail 110
+    ]
+    assert monitor.run() == 0
+    assert json.loads(wired["state"].read_text())["trail"] == {"AMD:long:9": 110.0}
+
+    # Transient quote outage (last=None) must NOT erase the ratcheted stop.
+    wired["book"]["open"] = [_idea(id=9, entry_price=100.0, stop_price=90.0, last=None)]
+    assert monitor.run() == 0
+    assert json.loads(wired["state"].read_text())["trail"] == {"AMD:long:9": 110.0}

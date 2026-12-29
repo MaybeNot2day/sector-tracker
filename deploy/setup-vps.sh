@@ -40,7 +40,7 @@ fi
 # The app needs Python >=3.11 (pyproject.toml); Ubuntu 22.04 ships 3.10 as
 # python3. Fall back to python3.11 from universe, then deadsnakes if missing.
 PYTHON=python3
-if ! python3 -c 'import sys; sys.exit(sys.version_info < (3, 11))'; then
+if ! python3 -I -c 'import sys; sys.exit(sys.version_info < (3, 11))'; then
   if ! DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends \
       python3.11 python3.11-venv; then
     DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends \
@@ -91,7 +91,7 @@ sudo -u "$APP_USER" bash -ec "
 # mutation endpoints even though the dashboard itself is publicly readable.
 if [ ! -f "$APP_DIR/.env" ]; then
   # Generate inside Python: no secret appears in logs or a subprocess argv.
-  python3 - "$APP_DIR" <<'PY'
+  python3 -I - "$APP_DIR" <<'PY'
 import re
 import secrets
 import sys
@@ -179,7 +179,7 @@ systemctl restart sector-tracker.service
 READY=false
 for _ in {1..120}; do
   if curl -fsS --max-time 2 "http://127.0.0.1:$PORT/api/ready" |
-    python3 -c 'import json,sys; raise SystemExit(json.load(sys.stdin).get("status") != "ok")'
+    python3 -I -c 'import json,sys; raise SystemExit(json.load(sys.stdin).get("status") != "ok")'
   then
     READY=true
     break
@@ -203,7 +203,7 @@ echo "==> Publishing public HTTPS endpoint through Tailscale Funnel"
 # Migrate an older private Serve configuration before enabling public access.
 tailscale serve --https=443 off >/dev/null 2>&1 || true
 tailscale funnel --bg "http://127.0.0.1:$PORT"
-DNS_NAME="$(tailscale status --json | python3 -c 'import json,sys; print(json.load(sys.stdin)["Self"]["DNSName"].rstrip("."))')"
+DNS_NAME="$(tailscale status --json | python3 -I -c 'import json,sys; print(json.load(sys.stdin)["Self"]["DNSName"].rstrip("."))')"
 echo
 echo "Done. Board:   https://$DNS_NAME"
 echo "Logs:          journalctl -u sector-tracker -f"

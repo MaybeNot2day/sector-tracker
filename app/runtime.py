@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import sqlite3
 from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -89,7 +89,9 @@ def polling_cycle(state: Any, name: str) -> Iterator[None]:
 def database_status(path: Path) -> dict[str, object]:
     """Read-only probe: never silently create a missing runtime database."""
     try:
-        with sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True, timeout=1) as conn:
+        with closing(
+            sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True, timeout=1)
+        ) as conn:
             quotes, oldest_quote, quote_count, stale_count = conn.execute(
                 "SELECT MAX(timestamp), MIN(timestamp), COUNT(*), "
                 "COALESCE(SUM(is_stale), 0) FROM latest_quotes"

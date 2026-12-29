@@ -22,6 +22,9 @@ _USD = _Money(1.0, "$")
 
 
 class AssetProfileService:
+    CACHE_MAX = 256
+    LOCKS_MAX = 256
+
     def __init__(
         self,
         *,
@@ -39,7 +42,14 @@ class AssetProfileService:
         # serializing other symbols; only the actual yfinance fetch occupies
         # an executor thread — waiters park on the event loop instead of
         # pinning a thread each behind a threading.Lock.
-        lock = self._symbol_locks.setdefault(asset.symbol, asyncio.Lock())
+        lock = self._symbol_locks.get(asset.symbol)
+        if lock is None:
+            if len(self._symbol_locks) >= self.LOCKS_MAX:
+                for key, existing in list(self._symbol_locks.items()):
+                    if not existing.locked():
+                        del self._symbol_locks[key]
+            lock = asyncio.Lock()
+            self._symbol_locks[asset.symbol] = lock
         async with lock:
             return await asyncio.to_thread(self._get_profile_locked, asset)
 
@@ -74,13 +84,19 @@ class AssetProfileService:
         if _is_cacheable_profile(payload):
             self._cache[asset.symbol] = (now, payload)
             self._failures.pop(asset.symbol, None)
+            self._evict_oldest(self._cache)
             return payload
 
         # Keep a stale good profile through an outage; otherwise retain the
         # partial payload briefly so repeated requests do not hammer Yahoo.
         fallback = cached[1] if cached and _is_cacheable_profile(cached[1]) else payload
         self._failures[asset.symbol] = (now, fallback)
+        self._evict_oldest(self._failures)
         return fallback
+
+    def _evict_oldest(self, cache: dict[str, tuple[float, dict[str, object]]]) -> None:
+        while len(cache) > self.CACHE_MAX:
+            del cache[min(cache, key=lambda key: cache[key][0])]
 
 
 def _base_profile(asset: AssetConfig) -> dict[str, object]:

@@ -426,7 +426,7 @@ def test_concurrent_report_ingests_leave_newest_projections_in_control(
         report_date: str,
         title: str,
         body: str,
-    ) -> tuple[int, bool]:
+    ) -> tuple[int, bool, bool]:
         barrier.wait(timeout=5)
         if report_date == "2026-07-08":
             time.sleep(0.05)
@@ -599,6 +599,33 @@ def test_list_bounds_large_report_body_while_detail_remains_verbatim(
         "SUBSTR(BODY, 1, 16384) AS BODY" in statement.upper() for statement in list_statements
     )
     assert detail["body"] == body
+
+
+def test_delete_report_acquires_immediate_write_lock(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    database = tmp_path / "board.sqlite3"
+    report_id = db.ingest_report(
+        database,
+        slug="hermes-flows",
+        report_date="2026-12-01",
+        title="Flows",
+        body="old",
+        events=[("2026-12-10", None, "Old Event", "macro")],
+        fringe_actions=None,
+    )
+    statements: list[str] = []
+    original_connect = db._connect
+
+    @contextmanager
+    def traced_connect(path: Path) -> Iterator[sqlite3.Connection]:
+        with original_connect(path) as conn:
+            conn.set_trace_callback(statements.append)
+            yield conn
+
+    monkeypatch.setattr(db, "_connect", traced_connect)
+    assert db.delete_report(database, report_id) is True
+    assert statements[0].upper().startswith("BEGIN IMMEDIATE")
 
 
 # --- GET /api/reports/{id} and DELETE /api/reports/{id} ---

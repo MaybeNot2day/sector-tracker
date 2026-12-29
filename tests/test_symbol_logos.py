@@ -145,3 +145,37 @@ async def test_symbol_logo_endpoint_serves_and_rejects(
     with pytest.raises(HTTPException) as excinfo:
         await main_module.symbol_logo("CL=F", kind="stock")
     assert excinfo.value.status_code == 422
+
+
+@pytest.mark.asyncio
+async def test_symbol_logo_rejects_oversized_stream_and_cross_origin_redirect(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    real_client = httpx.AsyncClient
+
+    def oversized_handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            headers={"content-type": "image/png"},
+            content=b"x" * (symbol_logos.LOGO_MAX_BYTES + 10),
+        )
+
+    monkeypatch.setattr(
+        httpx,
+        "AsyncClient",
+        lambda **kwargs: real_client(transport=httpx.MockTransport(oversized_handler), **kwargs),
+    )
+    assert await symbol_logos._fetch_upstream("https://assets.parqet.com/logos/symbol/BIG") is None
+
+    def redirect_handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            302,
+            headers={"location": "https://evil.example/logo.png"},
+        )
+
+    monkeypatch.setattr(
+        httpx,
+        "AsyncClient",
+        lambda **kwargs: real_client(transport=httpx.MockTransport(redirect_handler), **kwargs),
+    )
+    assert await symbol_logos._fetch_upstream("https://assets.parqet.com/logos/symbol/RDR") is None

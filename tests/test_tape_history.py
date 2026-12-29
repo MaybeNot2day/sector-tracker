@@ -160,3 +160,55 @@ async def test_watchlist_symbol_still_uses_its_configured_provider(tmp_path: Pat
     assert [(bar.provider, bar.close) for bar in bars] == [("yahoo", 222.0)]
     assert yahoo.calls == [("AAPL", "1d")]
     assert hyperliquid.history_assets == []
+
+
+def test_offboard_yahoo_ticker_resolves_for_history_and_profile_routes(
+    tmp_path: Path,
+) -> None:
+    from types import SimpleNamespace
+
+    from fastapi.testclient import TestClient
+
+    from app.main import app
+
+    class StubProfileService:
+        async def get_profile(self, asset: AssetConfig) -> dict[str, object]:
+            return {"symbol": asset.symbol, "source": asset.source, "type": asset.type}
+
+    class StubFringeService:
+        async def resolve_known_asset(self, symbol: str) -> AssetConfig | None:
+            return None
+
+    hyperliquid = ScriptedHyperliquid()
+    history_service, yahoo = make_service(tmp_path, hyperliquid)
+    state_names = (
+        "groups",
+        "providers",
+        "history_service",
+        "fringe_service",
+        "asset_profile_service",
+    )
+    saved = {name: getattr(app.state, name) for name in state_names if hasattr(app.state, name)}
+    try:
+        app.state.groups = GROUPS
+        app.state.providers = {"hyperliquid": hyperliquid, "yahoo": yahoo}
+        app.state.history_service = history_service
+        app.state.fringe_service = StubFringeService()
+        app.state.asset_profile_service = StubProfileService()
+        app.state.settings = getattr(app.state, "settings", SimpleNamespace())
+
+        client = TestClient(app)
+        hist = client.get("/api/history/NVO?interval=1d&range=3mo")
+        assert hist.status_code == 200
+        assert len(hist.json()["bars"]) == 1
+        assert yahoo.calls == [("NVO", "1d")]
+
+        prof = client.get("/api/profile/NVO")
+        assert prof.status_code == 200
+        assert prof.json() == {"symbol": "NVO", "source": "yahoo", "type": "equity"}
+    finally:
+        for name in state_names:
+            if name in saved:
+                setattr(app.state, name, saved[name])
+            elif hasattr(app.state, name):
+                delattr(app.state, name)

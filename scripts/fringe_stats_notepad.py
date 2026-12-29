@@ -27,7 +27,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, cast
 
-from vault_report_uploader import _is_secure_board_url, load_config
+from vault_report_uploader import _is_secure_board_url, load_config, open_board_request
 
 HERMES_BIN = Path.home() / ".local/bin/hermes"
 FRINGE_JOB_ID = "fa74bf34781c"
@@ -50,7 +50,7 @@ def fetch_book(base_url: str) -> dict[str, Any]:
         base_url + "/api/fringe",
         headers={"Accept": "application/json", "X-Edit-Token": load_config().get("EDIT_TOKEN", "")},
     )
-    with urllib.request.urlopen(request, timeout=REQUEST_TIMEOUT) as response:  # nosec B310
+    with open_board_request(request, timeout=REQUEST_TIMEOUT) as response:
         payload = json.loads(response.read().decode("utf-8"))
     if (
         not isinstance(payload, dict)

@@ -34,14 +34,14 @@ import logging
 import re
 from dataclasses import dataclass
 from datetime import UTC, date, datetime
-from math import sqrt
+from math import isfinite, sqrt
 from pathlib import Path
 from time import monotonic
 from typing import cast
 
 from app import db
 from app.fringe_grammar import has_fringe_section, iter_fringe_actions
-from app.models import AssetConfig, ProviderName, Quote
+from app.models import AssetConfig, AssetType, ProviderName, Quote
 from app.providers.base import QuoteProvider
 from app.providers.hyperliquid import HyperliquidProvider
 
@@ -174,8 +174,17 @@ class FringeService:
 
     async def resolve_known_asset(self, ticker: str) -> AssetConfig | None:
         """Resolve only symbols already present in the Fringe ledger."""
-        known = await asyncio.to_thread(db.fringe_ticker_exists, self.database_path, ticker)
-        return await self._asset_for(ticker) if known else None
+        normalized = ticker.upper()
+        known = await asyncio.to_thread(db.fringe_ticker_exists, self.database_path, normalized)
+        if not known:
+            return None
+        identity = await asyncio.to_thread(
+            db.load_fringe_asset_identity, self.database_path, normalized
+        )
+        if identity is not None:
+            provider, asset_type = identity
+            return AssetConfig(symbol=normalized, type=asset_type, source=provider)
+        return await self._asset_for(normalized)
 
     async def stamp_prices(self) -> None:
         """Stamp missing entry/exit prices right after ingest (freshest fill)."""
@@ -185,7 +194,11 @@ class FringeService:
         """The /api/fringe contract: marked book, performance, history, curve."""
         open_rows, closed_rows = await self._load_and_restamp()
         latest = await asyncio.to_thread(db.latest_fringe_mention, self.database_path)
-        prices = await self._prices_for({str(row["ticker"]) for row in open_rows})
+        assets_by_ticker = _assets_by_ticker(open_rows)
+        prices = await self._prices_for(
+            {str(row["ticker"]) for row in open_rows},
+            assets_by_ticker=assets_by_ticker,
+        )
         open_items = [_open_item(row, prices.get(str(row["ticker"])), latest) for row in open_rows]
         closed_items = [_closed_item(row) for row in closed_rows]
         summary = _performance_summary(open_items, closed_items)
@@ -274,18 +287,53 @@ class FringeService:
         need_entry: list[dict[str, object]],
         need_exit: list[dict[str, object]],
     ) -> None:
-        prices = await self._prices_for({str(row["ticker"]) for row in need_entry + need_exit})
+        all_rows = need_entry + need_exit
+        assets_by_ticker: dict[str, AssetConfig] = {}
+        for row in all_rows:
+            ticker = str(row["ticker"])
+            if ticker in assets_by_ticker:
+                continue
+            asset = _asset_for_row(row) or await self._asset_for(ticker)
+            if asset is not None:
+                assets_by_ticker[ticker] = asset
+        prices = await self._prices_for(
+            {str(row["ticker"]) for row in all_rows},
+            fresh=True,
+            assets_by_ticker=assets_by_ticker,
+        )
         entries = _stampable(need_entry, prices)
         exits = _stampable(need_exit, prices)
-        if entries or exits:
+        identities: list[tuple[int, str, str]] = []
+        stamped_ids = {idea_id for idea_id, _ in entries} | {idea_id for idea_id, _ in exits}
+        for row in all_rows:
+            idea_id = int(str(row["id"]))
+            ticker = str(row["ticker"])
+            asset = assets_by_ticker.get(ticker)
+            if idea_id in stamped_ids and asset is not None and not row.get("provider"):
+                identities.append((idea_id, asset.source, asset.type))
+        if entries or exits or identities:
             await asyncio.to_thread(
-                db.stamp_fringe_prices, self.database_path, entries=entries, exits=exits
+                db.stamp_fringe_prices,
+                self.database_path,
+                entries=entries,
+                exits=exits,
+                identities=identities,
             )
             # Reflect the stamp locally instead of re-reading the table.
             for row, (_, price) in zip(need_entry, _paired(need_entry, prices), strict=True):
                 row["entry_price"] = price
+                if price is not None and not row.get("provider"):
+                    asset = assets_by_ticker.get(str(row["ticker"]))
+                    if asset is not None:
+                        row["provider"] = asset.source
+                        row["asset_type"] = asset.type
             for row, (_, price) in zip(need_exit, _paired(need_exit, prices), strict=True):
                 row["exit_price"] = price
+                if price is not None and not row.get("provider"):
+                    asset = assets_by_ticker.get(str(row["ticker"]))
+                    if asset is not None:
+                        row["provider"] = asset.source
+                        row["asset_type"] = asset.type
 
     async def _size_new_positions(
         self,
@@ -334,7 +382,12 @@ class FringeService:
         if row is None:
             raise LookupError("idea_not_open")
         ticker = str(row["ticker"])
-        price = (await self._prices_for({ticker})).get(ticker)
+        pinned = _asset_for_row(row)
+        assets_by_ticker = {ticker: pinned} if pinned is not None else None
+        fetched = await self._prices_for(
+            {ticker}, fresh=True, assets_by_ticker=assets_by_ticker
+        )
+        price = fetched.get(ticker)
         if price is None:
             raise RuntimeError("mark_unavailable")
         closed_date = datetime.now(UTC).date().isoformat()
@@ -353,13 +406,19 @@ class FringeService:
         row["close_reason"] = reason
         return _closed_item(row)
 
-    async def _prices_for(self, tickers: set[str]) -> dict[str, float | None]:
-        """Last prices for arbitrary tickers, TTL-cached; failures yield None."""
+    async def _prices_for(
+        self,
+        tickers: set[str],
+        *,
+        fresh: bool = False,
+        assets_by_ticker: dict[str, AssetConfig] | None = None,
+    ) -> dict[str, float | None]:
+        """Last prices for arbitrary tickers; rejects stale/non-finite marks."""
         now = monotonic()
         prices: dict[str, float | None] = {}
         missing: list[str] = []
         for ticker in sorted(tickers):
-            cached = self._quote_cache.get(ticker)
+            cached = None if fresh else self._quote_cache.get(ticker)
             if cached is not None and now - cached[1] < self.QUOTE_TTL_SECONDS:
                 prices[ticker] = cached[0]
             else:
@@ -369,25 +428,38 @@ class FringeService:
         by_source: dict[ProviderName, list[AssetConfig]] = {}
         for ticker in missing:
             prices[ticker] = None  # provider failure leaves the price null
-            asset = await self._asset_for(ticker)
+            asset = (
+                assets_by_ticker.get(ticker)
+                if assets_by_ticker is not None
+                else None
+            )
+            if asset is None:
+                asset = await self._asset_for(ticker)
+            if asset is None:
+                continue
             by_source.setdefault(asset.source, []).append(asset)
         results = await asyncio.gather(
             *(self._fetch_quotes(source, assets) for source, assets in by_source.items()),
         )
         for quotes in results:
             for quote in quotes:
-                if quote.error is None and quote.last > 0:
+                if (
+                    quote.error is None
+                    and not quote.is_stale
+                    and isfinite(quote.last)
+                    and quote.last > 0
+                ):
                     prices[quote.symbol] = quote.last
                     self._quote_cache[quote.symbol] = (quote.last, monotonic())
         return prices
 
-    async def _asset_for(self, ticker: str) -> AssetConfig:
+    async def _asset_for(self, ticker: str) -> AssetConfig | None:
         """Route arbitrary (non-watchlist) tickers to a provider.
 
         Hyperliquid serves it only when it both lists the market AND classifies
         it as crypto: its TradFi synthetics collide with exchange tickers
-        (Hyperliquid's ROBO token is not the robotics ETF). Everything else is
-        treated as a Yahoo equity — Yahoo resolves ETFs/futures fine.
+        (Hyperliquid's ROBO token is not the robotics ETF). On lookup error
+        return None so a crypto ticker never silently flips to Yahoo.
         """
         hyperliquid = self.providers.get("hyperliquid")
         if isinstance(hyperliquid, HyperliquidProvider):
@@ -396,6 +468,7 @@ class FringeService:
                     return AssetConfig(symbol=ticker, type="crypto_perp", source="hyperliquid")
             except Exception:
                 logger.warning("hyperliquid market lookup failed for %s", ticker, exc_info=True)
+                return None
         return AssetConfig(symbol=ticker, type="equity", source="yahoo")
 
     async def _fetch_quotes(self, source: ProviderName, assets: list[AssetConfig]) -> list[Quote]:
@@ -407,6 +480,27 @@ class FringeService:
         except Exception:
             logger.warning("fringe quote fetch via %s failed", source, exc_info=True)
             return []
+
+
+def _asset_for_row(row: dict[str, object]) -> AssetConfig | None:
+    provider = row.get("provider")
+    asset_type = row.get("asset_type")
+    if isinstance(provider, str) and isinstance(asset_type, str) and provider and asset_type:
+        return AssetConfig(
+            symbol=str(row["ticker"]),
+            type=cast(AssetType, asset_type),
+            source=cast(ProviderName, provider),
+        )
+    return None
+
+
+def _assets_by_ticker(rows: list[dict[str, object]]) -> dict[str, AssetConfig]:
+    resolved: dict[str, AssetConfig] = {}
+    for row in rows:
+        asset = _asset_for_row(row)
+        if asset is not None:
+            resolved[str(row["ticker"])] = asset
+    return resolved
 
 
 def _stampable(

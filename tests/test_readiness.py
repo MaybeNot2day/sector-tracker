@@ -79,3 +79,37 @@ async def test_readiness_tracks_cycle_failure_recovery_stall_and_task_exit(
     finally:
         task.cancel()
         await asyncio.gather(task, return_exceptions=True)
+
+
+def test_database_status_explicitly_closes_sqlite_connection(tmp_path: Path) -> None:
+    import sqlite3
+
+    from app import db, runtime
+
+    database = tmp_path / "board.sqlite3"
+    db.init_db(database)
+    closed = {"flag": False}
+    real_connect = sqlite3.connect
+
+    class TrackingConnection:
+        def __init__(self, conn: sqlite3.Connection) -> None:
+            self._conn = conn
+
+        def execute(self, *args: object, **kwargs: object) -> object:
+            return self._conn.execute(*args, **kwargs)  # type: ignore[arg-type]
+
+        def close(self) -> None:
+            closed["flag"] = True
+            self._conn.close()
+
+    import unittest.mock as mock
+
+    with mock.patch.object(
+        runtime.sqlite3,
+        "connect",
+        side_effect=lambda *args, **kwargs: TrackingConnection(real_connect(*args, **kwargs)),
+    ):
+        status = runtime.database_status(database)
+
+    assert status["available"] is True
+    assert closed["flag"] is True

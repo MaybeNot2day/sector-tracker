@@ -164,3 +164,11 @@ def test_present_but_unready_baseline_cannot_use_healthy_legacy_endpoint(
     assert not (app / ".deployed-rev").exists()
     assert not (app / "resets").exists()
     assert "old health" not in (app / "http_requests").read_text().splitlines()
+
+
+def test_updater_ignores_untrusted_python_module_in_app_dir(updater_env: dict[str, str]) -> None:
+    app = Path(updater_env["APP_DIR"])
+    (app / "json.py").write_text("raise RuntimeError('should never be imported')\n")
+    result = _run(updater_env)
+    assert result.returncode == 0
+    assert (app / ".deployed-rev").read_text().strip() == "new"

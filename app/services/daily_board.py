@@ -16,13 +16,15 @@ from app.calendar_windows import (
     us_session_date,
     us_session_open_at,
 )
+from app.config import MACRO_TAPE_GROUP_NAME
 from app.models import AssetConfig, Bar, GroupConfig, ProviderName, Quote
 from app.services.hyperliquid_discovery import AUTO_GROUP_NAMES
-from app.services.macro import vix_read
+from app.services.macro import macro_payload, vix_read
 
 logger = logging.getLogger(__name__)
 
 SNAPSHOT_WRITE_INTERVAL_SECONDS = 300.0
+SNAPSHOT_FORMULA_VERSION = 1
 
 
 @dataclass(frozen=True, slots=True)
@@ -52,6 +54,8 @@ class DailyBoardService:
         self,
         groups: list[GroupConfig],
         grouped_quotes: dict[str, list[Quote]],
+        *,
+        crypto_breadth: dict[str, object] | None = None,
     ) -> tuple[dict[str, object], dict[str, dict[str, object]]]:
         """Compute overview and per-asset summaries from ONE bars load.
 
@@ -99,14 +103,15 @@ class DailyBoardService:
             "themes": themes,
             "rotation": rotation,
         }
-        self._maybe_snapshot(overview)
+        macro = macro_payload(grouped_quotes.get(MACRO_TAPE_GROUP_NAME, []))
+        self._maybe_snapshot(overview, macro=macro, crypto_breadth=crypto_breadth)
         return overview, summaries
 
     def _load_daily_bars(
         self,
     ) -> tuple[dict[tuple[str, ProviderName], list[Bar]], dict[str, list[Bar]]]:
         try:
-            revision = db.bars_revision(self.database_path)
+            revision = db.bars_revision(self.database_path, "1d")
         except Exception:
             revision = -1  # unknown: fall through to a fresh load, don't cache
         if self._bars_cache is not None and revision >= 0 and self._bars_cache[0] == revision:
@@ -117,7 +122,13 @@ class DailyBoardService:
             self._bars_cache = (revision, cached, fallback_bars)
         return cached, fallback_bars
 
-    def _maybe_snapshot(self, overview: dict[str, object]) -> None:
+    def _maybe_snapshot(
+        self,
+        overview: dict[str, object],
+        *,
+        macro: list[dict[str, object]] | None = None,
+        crypto_breadth: dict[str, object] | None = None,
+    ) -> None:
         """Persist a condensed daily snapshot, throttled per process.
 
         Upserts by UTC date, so intraday writes converge on the day's final
@@ -146,7 +157,8 @@ class DailyBoardService:
         snapshot_date = today.isoformat()
         self._last_snapshot_write = now
         try:
-            db.save_board_snapshot(self.database_path, snapshot_date, _snapshot_payload(overview))
+            payload = _snapshot_payload(overview, macro=macro, crypto_breadth=crypto_breadth)
+            db.save_board_snapshot(self.database_path, snapshot_date, payload)
         except Exception as exc:
             self._last_snapshot_error = type(exc).__name__
             logger.warning("daily board snapshot persistence failed", exc_info=True)
@@ -692,15 +704,23 @@ def _regime_metrics(
     }
 
 
-def _snapshot_payload(overview: dict[str, object]) -> dict[str, object]:
-    """Condensed overview for one snapshot row: regime, breadth, theme scores."""
+def _snapshot_payload(
+    overview: dict[str, object],
+    *,
+    macro: list[dict[str, object]] | None = None,
+    crypto_breadth: dict[str, object] | None = None,
+) -> dict[str, object]:
+    """Condensed overview for one snapshot row: regime, breadth, macro, themes."""
     regime = overview.get("regime")
     regime = regime if isinstance(regime, dict) else {}
     universe = overview.get("universe")
     universe = universe if isinstance(universe, dict) else {}
     themes = overview.get("themes")
     themes = themes if isinstance(themes, list) else []
-    return {
+    benchmarks = overview.get("benchmarks")
+    benchmarks = benchmarks if isinstance(benchmarks, list) else []
+    payload: dict[str, object] = {
+        "formula_version": SNAPSHOT_FORMULA_VERSION,
         "as_of": overview.get("as_of"),
         "regime": {"label": regime.get("label"), "tone": regime.get("tone")},
         "universe": {
@@ -730,6 +750,40 @@ def _snapshot_payload(overview: dict[str, object]) -> dict[str, object]:
             if isinstance(theme, dict)
         ],
     }
+    if regime.get("vix") is not None:
+        payload["vix"] = regime.get("vix")
+    if benchmarks:
+        payload["benchmarks"] = [
+            {
+                key: item.get(key)
+                for key in (
+                    "symbol",
+                    "name",
+                    "last",
+                    "change_1d",
+                    "change_5d",
+                    "above_50dma",
+                    "above_200dma",
+                )
+            }
+            for item in benchmarks
+            if isinstance(item, dict)
+        ]
+    if macro:
+        payload["macro"] = [
+            {
+                key: item.get(key)
+                for key in ("symbol", "label", "last", "change_abs", "change_pct", "is_stale")
+            }
+            for item in macro
+            if isinstance(item, dict)
+        ]
+    breadth = crypto_breadth
+    if breadth is None and isinstance(overview.get("crypto_breadth"), dict):
+        breadth = overview["crypto_breadth"]  # type: ignore[assignment]
+    if isinstance(breadth, dict) and breadth:
+        payload["crypto_breadth"] = dict(breadth)
+    return payload
 
 
 def _rotation_metrics(themes: list[dict[str, object]]) -> dict[str, list[dict[str, object]]]:
@@ -816,17 +870,14 @@ def _ytd_return(
         return None
     # Anchor the year to the as-of clock, not the newest cached bar: in early
     # January the cache still ends on Dec 31 and the old anchor reported the
-    # ENTIRE previous year's return as "YTD".
+    # ENTIRE previous year's return as "YTD". Require a prior-year close so
+    # partial in-year histories do not mislabel a few days as YTD.
     year = (as_of or datetime.now(UTC)).year
-    year_bars = [bar for bar in bars if bar.timestamp.year == year]
-    if year_bars:
-        first_year_index = bars.index(year_bars[0])
-        reference = bars[first_year_index - 1].close if first_year_index > 0 else year_bars[0].close
-    else:
-        # No bar for the current year yet: YTD is the move off the final
-        # close of the prior year (the newest bar).
-        reference = bars[-1].close
-    if reference == 0:
+    prior = [bar for bar in bars if bar.timestamp.year < year]
+    if not prior or prior[-1].timestamp.year != year - 1:
+        return None
+    reference = prior[-1].close
+    if reference <= 0:
         return None
     return round((current - reference) / reference * 100, 4)
 
