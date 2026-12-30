@@ -438,3 +438,28 @@ def test_summarize_builds_z_scores_weekly_series_and_by_fund_table() -> None:
     assert len(other_funds["flows"]) == 5
     assert len(all_funds["flows"]) == 5
     assert all_funds["flows"][-1] == 17_200_000
+
+
+def test_get_flows_persists_snapshot_and_uses_cold_start_fallback(tmp_path: object) -> None:
+    from pathlib import Path
+
+    db_path = Path(str(tmp_path)) / "board.sqlite3"
+    rows = parse_farside_table(_fixture("btc.md"))
+    btc_summary = summarize_flow_asset("BTC", "BTC Spot ETFs", rows)
+
+    writer = CryptoEtfFlowService(database_path=db_path)
+    writer._fetch_assets_sync = lambda: [btc_summary]  # type: ignore[method-assign]
+    first = asyncio.run(writer.get_flows())
+    assert first["status"] == "ok"
+    assert first["assets"]
+
+    # New instance loads persisted snapshot on cold start and keeps serving it
+    # as stale if live Farside fetches fail.
+    reader = CryptoEtfFlowService(database_path=db_path)
+    reader._fetch_assets_sync = lambda: []  # type: ignore[method-assign]
+    second = asyncio.run(reader.get_flows())
+    assert second["status"] == "ok"
+    assert second["is_stale"] is True
+    assert second["error"] == "farside_no_data"
+    assets = cast(list[dict[str, Any]], second["assets"])
+    assert assets[0]["asset"] == "BTC"

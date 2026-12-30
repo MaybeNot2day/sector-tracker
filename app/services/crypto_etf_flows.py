@@ -65,12 +65,14 @@ class CryptoEtfFlowService:
     # request re-running three 30s curls during an outage (with no herd
     # guard) meant up to ~90s latency per caller, multiplied by clients.
     FAILURE_RETRY_SECONDS = 120
+    SNAPSHOT_KEY = "crypto_etf_flows"
 
     def __init__(self, *, cache_seconds: int = 900, database_path: Path | None = None) -> None:
         self.cache_seconds = cache_seconds
         # When set, every successful fetch accrues its per-day rows into
         # etf_flow_history so /api/market-context can serve flows beyond
-        # Farside's ~20-day scrape window.
+        # Farside's ~20-day scrape window, and persists the full payload in
+        # service_snapshots for cold-start fallback across restarts.
         self.database_path = database_path
         self._cache_payload: dict[str, object] | None = None
         self._cache_time = 0.0
@@ -78,6 +80,16 @@ class CryptoEtfFlowService:
         # which would otherwise read as a live failure cooldown.
         self._failed_time: float | None = None
         self._lock = asyncio.Lock()
+        if database_path is not None:
+            try:
+                loaded = db.load_service_snapshot(database_path, self.SNAPSHOT_KEY)
+            except Exception:
+                logger.warning("etf flow snapshot load failed", exc_info=True)
+                loaded = None
+            if loaded is not None:
+                updated_at, snapshot = loaded
+                self._cache_payload = {**snapshot, "updated_at": updated_at, "is_stale": True}
+                self._cache_time = 0.0
 
     async def get_flows(self) -> dict[str, object]:
         if self._cache_is_fresh():
@@ -146,6 +158,17 @@ class CryptoEtfFlowService:
                 payload["missing_assets"] = missing
             self._cache_payload = payload
             self._cache_time = time.monotonic()
+            if self.database_path is not None:
+                try:
+                    await asyncio.to_thread(
+                        db.save_service_snapshot,
+                        self.database_path,
+                        self.SNAPSHOT_KEY,
+                        payload,
+                        str(payload["updated_at"]),
+                    )
+                except Exception:
+                    logger.warning("etf flow snapshot persist failed", exc_info=True)
             return payload
 
     def _cache_is_fresh(self) -> bool:
@@ -515,12 +538,12 @@ def _build_by_fund_table(
 
 def _fetch_markdown(url: str) -> str:
     reader_url = FARSIDE_READER_URL.format(url=url)
+    # Jina/Cloudflare blocks a bare "Mozilla/5.0" UA with HTTP 403 challenge;
+    # default curl receives HTTP 200 markdown cleanly.
     completed = subprocess.run(
         [
             "curl",
             "-fsSL",
-            "-A",
-            "Mozilla/5.0",
             "--max-time",
             "30",
             reader_url,

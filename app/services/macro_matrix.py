@@ -275,6 +275,7 @@ class MacroMatrixService:
     ) -> None:
         self.database_path = database_path
         self._client = client
+        self._custom_client: bool = client is not None
         self.cache_seconds = cache_seconds
         self._lock = asyncio.Lock()
         self._cache_time: float | None = None
@@ -362,7 +363,7 @@ class MacroMatrixService:
         self,
     ) -> tuple[dict[str, list[SeriesPoint]], dict[str, list[SeriesPoint]], list[str]]:
         semaphore = asyncio.Semaphore(MAX_CONCURRENCY)
-        use_curl_for_fred = self._client is None
+        use_curl_for_fred = not self._custom_client
         client = self._http()
         now_ts = int(time.time())
         fred_data: dict[str, list[SeriesPoint]] = {}

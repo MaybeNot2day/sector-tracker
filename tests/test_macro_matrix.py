@@ -136,3 +136,25 @@ async def test_macro_matrix_service_persists_snapshot_and_handles_outage(tmp_pat
     assert result["is_stale"] is True
     assert result["error"] == "macro_matrix_fetch_failed"
     assert result["rows"][0]["id"] == "vix"
+
+
+@pytest.mark.asyncio
+async def test_macro_matrix_custom_client_flag_survives_http_init(tmp_path: Path) -> None:
+    db_path = tmp_path / "board.sqlite3"
+    db.init_db(db_path)
+
+    default_svc = MacroMatrixService(db_path)
+    assert default_svc._custom_client is False
+    try:
+        default_svc._http()
+        assert default_svc._client is not None
+        assert default_svc._custom_client is False
+    finally:
+        await default_svc.aclose()
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, text="observation_date,VALUE\n")
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as injected:
+        test_svc = MacroMatrixService(db_path, client=injected)
+        assert test_svc._custom_client is True

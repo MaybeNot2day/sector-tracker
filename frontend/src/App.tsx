@@ -6,6 +6,7 @@ import {
 } from "dockview-react";
 import type { DockviewApi, SerializedDockview } from "dockview-core";
 import { CommandPalette } from "./components/CommandPalette";
+import { PanelErrorBoundary, WorkspaceErrorBoundary } from "./components/ErrorBoundary";
 import { TopBar } from "./components/TopBar";
 import { applyDeskPreset, type DeskId } from "./layout/presets";
 import { AiTechPanel } from "./panels/AiTechPanel";
@@ -24,29 +25,42 @@ import { OptionsCalendarPanel } from "./panels/OptionsCalendarPanel";
 import { RatesBreadthPanel } from "./panels/RatesBreadthPanel";
 import { ReportsPanel } from "./panels/ReportsPanel";
 import { SocialPulsePanel } from "./panels/SocialPulsePanel";
-import { BoardProvider, useBoard } from "./state/BoardContext";
+import { BoardProvider, PANEL_TITLES, useBoard } from "./state/BoardContext";
 import type { PanelId } from "./types";
 
 const ACTIVE_DESK_KEY = "broadsheet-active-desk-v1";
 const LAYOUT_PREFIX = "broadsheet-layout-v1:";
 
+function withErrorBoundary<P extends object>(
+  Comp: React.FunctionComponent<P>,
+  title: string,
+): React.FunctionComponent<P> {
+  const Wrapped: React.FunctionComponent<P> = (props) => (
+    <PanelErrorBoundary title={title}>
+      <Comp {...props} />
+    </PanelErrorBoundary>
+  );
+  Wrapped.displayName = `Safe(${title})`;
+  return Wrapped;
+}
+
 const COMPONENTS: Record<PanelId, React.FunctionComponent<IDockviewPanelProps<any>>> = {
-  markets: MarketsPanel,
-  chart: ChartPanel,
-  macro: MacroMatrixPanel,
-  "macro-detail": MacroDetailPanel,
-  "etf-flows": EtfFlowsPanel,
-  "deribit-gex": DeribitGexPanel,
-  "options-calendar": OptionsCalendarPanel,
-  "equity-options": EquityOptionsPanel,
-  catalysts: CatalystsPanel,
-  news: NewsWirePanel,
-  "social-pulse": SocialPulsePanel,
-  reports: ReportsPanel,
-  fringe: FringePanel,
-  earnings: EarningsPanel,
-  "ai-tech": AiTechPanel,
-  "rates-breadth": RatesBreadthPanel,
+  markets: withErrorBoundary(MarketsPanel, PANEL_TITLES.markets),
+  chart: withErrorBoundary(ChartPanel, PANEL_TITLES.chart),
+  macro: withErrorBoundary(MacroMatrixPanel, PANEL_TITLES.macro),
+  "macro-detail": withErrorBoundary(MacroDetailPanel, PANEL_TITLES["macro-detail"]),
+  "etf-flows": withErrorBoundary(EtfFlowsPanel, PANEL_TITLES["etf-flows"]),
+  "deribit-gex": withErrorBoundary(DeribitGexPanel, PANEL_TITLES["deribit-gex"]),
+  "options-calendar": withErrorBoundary(OptionsCalendarPanel, PANEL_TITLES["options-calendar"]),
+  "equity-options": withErrorBoundary(EquityOptionsPanel, PANEL_TITLES["equity-options"]),
+  catalysts: withErrorBoundary(CatalystsPanel, PANEL_TITLES.catalysts),
+  news: withErrorBoundary(NewsWirePanel, PANEL_TITLES.news),
+  "social-pulse": withErrorBoundary(SocialPulsePanel, PANEL_TITLES["social-pulse"]),
+  reports: withErrorBoundary(ReportsPanel, PANEL_TITLES.reports),
+  fringe: withErrorBoundary(FringePanel, PANEL_TITLES.fringe),
+  earnings: withErrorBoundary(EarningsPanel, PANEL_TITLES.earnings),
+  "ai-tech": withErrorBoundary(AiTechPanel, PANEL_TITLES["ai-tech"]),
+  "rates-breadth": withErrorBoundary(RatesBreadthPanel, PANEL_TITLES["rates-breadth"]),
 };
 
 function readSavedLayout(desk: DeskId): SerializedDockview | null {
@@ -179,8 +193,10 @@ function BroadsheetWorkspace(): React.ReactElement {
 
 export default function App(): React.ReactElement {
   return (
-    <BoardProvider>
-      <BroadsheetWorkspace />
-    </BoardProvider>
+    <WorkspaceErrorBoundary>
+      <BoardProvider>
+        <BroadsheetWorkspace />
+      </BoardProvider>
+    </WorkspaceErrorBoundary>
   );
 }

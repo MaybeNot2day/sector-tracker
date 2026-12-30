@@ -24,9 +24,13 @@ interface TrendsGroup {
 
 interface SnapshotRow {
   date: string;
-  regime?: string;
-  breadth_pct?: number;
-  vix?: { last?: number };
+  regime?: string | { label?: string; tone?: string } | null;
+  breadth_pct?: number | null;
+  universe?: {
+    advance_pct?: number | null;
+    above_20dma_pct?: number | null;
+  } | null;
+  vix?: { level?: number | null; last?: number | null } | null;
 }
 
 interface SnapshotsResponse {
@@ -148,16 +152,34 @@ export function RatesBreadthPanel(): React.ReactElement {
                 </tr>
               </thead>
               <tbody>
-                {snapshots.slice(0, 15).map((s) => (
-                  <tr key={s.date}>
-                    <td>{fmtShortDate(s.date)}</td>
-                    <td className="ink2">{s.regime ?? "—"}</td>
-                    <td className="num">
-                      {s.breadth_pct !== undefined ? `${s.breadth_pct.toFixed(0)}%` : "—"}
-                    </td>
-                    <td className="num">{s.vix?.last?.toFixed(1) ?? "—"}</td>
-                  </tr>
-                ))}
+                {snapshots.slice(0, 15).map((s) => {
+                  const regimeLabel =
+                    typeof s.regime === "string"
+                      ? s.regime
+                      : s.regime?.label ?? "—";
+                  const regimeTone =
+                    typeof s.regime === "object" && s.regime?.tone === "positive"
+                      ? "pos"
+                      : typeof s.regime === "object" && s.regime?.tone === "negative"
+                        ? "neg"
+                        : "ink2";
+                  const breadth = s.universe?.advance_pct ?? s.breadth_pct;
+                  const vixVal = s.vix?.level ?? s.vix?.last;
+                  return (
+                    <tr key={s.date}>
+                      <td>{fmtShortDate(s.date)}</td>
+                      <td className={regimeTone}>{regimeLabel}</td>
+                      <td className="num">
+                        {breadth !== null && breadth !== undefined
+                          ? `${breadth.toFixed(0)}%`
+                          : "—"}
+                      </td>
+                      <td className="num">
+                        {vixVal !== null && vixVal !== undefined ? vixVal.toFixed(1) : "—"}
+                      </td>
+                    </tr>
+                  );
+                })}
               </tbody>
             </table>
           </>
