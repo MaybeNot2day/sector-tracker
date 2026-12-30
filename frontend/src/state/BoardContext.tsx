@@ -4,6 +4,7 @@ import { fetchJson, openQuotesSocket } from "../api/client";
 import {
   flattenAssetQuote,
   type ActiveSymbol,
+  type BoardOverview,
   type FreshnessState,
   type MacroTapeItem,
   type PanelId,
@@ -21,7 +22,7 @@ interface BoardContextValue {
   quotes: QuoteGroup[];
   macroTape: MacroTapeItem[];
   cryptoTape: QuoteRow[];
-  overview: Record<string, unknown>;
+  overview: BoardOverview;
   allAssets: QuoteRow[];
   freshness: FreshnessState;
   lastUpdatedAt: string | null;
@@ -30,6 +31,9 @@ interface BoardContextValue {
   uiVersionChanged: boolean;
   activeSymbol: ActiveSymbol;
   selectSymbol: (sym: ActiveSymbol) => void;
+  selectedMarketGroup: string;
+  setSelectedMarketGroup: (group: string) => void;
+  focusSector: (groupName: string) => void;
   theme: "paper" | "dark";
   toggleTheme: () => void;
   personalWatchlist: PersonalWatchlistItem[];
@@ -65,7 +69,8 @@ export function BoardProvider({ children }: { children: React.ReactNode }): Reac
   const [quotes, setQuotes] = useState<QuoteGroup[]>(cached?.payload?.groups ?? []);
   const [macroTape, setMacroTape] = useState<MacroTapeItem[]>(cached?.payload?.macro ?? []);
   const [cryptoTape, setCryptoTape] = useState<QuoteRow[]>(cached?.payload?.crypto_tape ?? []);
-  const [overview, setOverview] = useState<Record<string, unknown>>(cached?.payload?.overview ?? {});
+  const [overview, setOverview] = useState<BoardOverview>(cached?.payload?.overview ?? {});
+  const [selectedMarketGroup, setSelectedMarketGroup] = useState<string>("ALL");
   const [lastUpdatedAt, setLastUpdatedAt] = useState<string | null>(
     cached?.payload?.updated_at ?? null,
   );
@@ -254,6 +259,14 @@ export function BoardProvider({ children }: { children: React.ReactNode }): Reac
     [],
   );
 
+  const focusSector = useCallback(
+    (groupName: string) => {
+      setSelectedMarketGroup(groupName);
+      openPanel("markets");
+    },
+    [openPanel],
+  );
+
   const value: BoardContextValue = useMemo(
     () => ({
       quotes,
@@ -268,6 +281,9 @@ export function BoardProvider({ children }: { children: React.ReactNode }): Reac
       uiVersionChanged,
       activeSymbol,
       selectSymbol,
+      selectedMarketGroup,
+      setSelectedMarketGroup,
+      focusSector,
       theme,
       toggleTheme,
       personalWatchlist,
@@ -293,6 +309,9 @@ export function BoardProvider({ children }: { children: React.ReactNode }): Reac
       uiVersionChanged,
       activeSymbol,
       selectSymbol,
+      selectedMarketGroup,
+      setSelectedMarketGroup,
+      focusSector,
       theme,
       toggleTheme,
       personalWatchlist,
@@ -316,6 +335,7 @@ export function useBoard(): BoardContextValue {
 }
 
 export const PANEL_TITLES: Record<PanelId, string> = {
+  "daily-pulse": "Market Read",
   markets: "Markets",
   chart: "Chart",
   macro: "Macro Matrix",

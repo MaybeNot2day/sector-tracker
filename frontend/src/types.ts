@@ -117,10 +117,101 @@ export interface MacroTapeItem {
   is_stale?: boolean;
 }
 
+export interface ThemeMetric {
+  name: string;
+  count: number;
+  score: number;
+  change_1d: number | null;
+  change_5d: number | null;
+  advance_pct: number | null;
+  above_50dma_pct: number | null;
+  acceleration: number | null;
+  status: string;
+  rank: number;
+}
+
+export interface BenchmarkMetric {
+  symbol: string;
+  name?: string;
+  type?: string;
+  last: number | null;
+  change_1d: number | null;
+  change_5d: number | null;
+  above_20dma?: boolean;
+  above_50dma?: boolean;
+  above_200dma?: boolean;
+  distance_50dma?: number | null;
+  atr_extension?: number | null;
+  high_20d?: boolean;
+  low_20d?: boolean;
+  high_52w?: boolean;
+  low_52w?: boolean;
+}
+
+export interface UniverseBreadth {
+  total: number;
+  quoted: number;
+  advancers: number;
+  decliners: number;
+  unchanged?: number;
+  advance_pct: number;
+  above_20dma_pct?: number | null;
+  above_50dma_pct?: number | null;
+  above_200dma_pct?: number | null;
+  highs_20d?: number;
+  lows_20d?: number;
+  highs_52w?: number;
+  lows_52w?: number;
+  up_3pct?: number;
+  down_3pct?: number;
+}
+
+export interface CryptoBreadth {
+  total: number;
+  quoted?: number;
+  advancers: number;
+  decliners: number;
+  advance_pct: number;
+  up_3pct?: number;
+  down_3pct?: number;
+  up_10pct?: number;
+  down_10pct?: number;
+  median_change?: number | null;
+  volume_usd?: number | null;
+  positive_funding_pct?: number | null;
+}
+
+export interface RegimeSummary {
+  label: string;
+  tone?: "positive" | "negative" | "neutral" | string;
+  dominant?: ThemeMetric | null;
+  emerging?: ThemeMetric | null;
+  fading?: ThemeMetric | null;
+  vix?: {
+    level?: number | null;
+    change_pct?: number | null;
+    state?: string;
+    tone?: string;
+  } | null;
+}
+
+export interface BoardOverview {
+  as_of?: string;
+  regime?: RegimeSummary;
+  universe?: UniverseBreadth;
+  crypto_breadth?: CryptoBreadth;
+  benchmarks?: BenchmarkMetric[];
+  themes?: ThemeMetric[];
+  rotation?: {
+    climbers?: ThemeMetric[];
+    fallers?: ThemeMetric[];
+  };
+}
+
 export interface QuotesPayload {
   groups: QuoteGroup[];
   macro?: MacroTapeItem[];
-  overview?: Record<string, unknown>;
+  overview?: BoardOverview;
   crypto_tape?: QuoteRow[];
   ui_version?: string;
   updated_at?: string;
@@ -411,6 +502,7 @@ export interface SocialSymbolPayload {
 }
 
 export type PanelId =
+  | "daily-pulse"
   | "markets"
   | "chart"
   | "macro"

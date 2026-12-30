@@ -919,3 +919,239 @@
   height: 100%;
   background: var(--neg-bar);
 }
+
+/* ---- Market Read (15-sec broadsheet hero) ---- */
+.pulse-regime-banner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: stretch;
+  justify-content: space-between;
+  gap: 0;
+  border-bottom: 1px solid var(--rule-strong);
+  border-left: 4px solid var(--ink-2);
+  background: var(--bg-elevated);
+}
+
+.pulse-regime-banner.pos {
+  border-left-color: var(--pos);
+}
+
+.pulse-regime-banner.neg {
+  border-left-color: var(--neg);
+}
+
+.pulse-regime-main {
+  padding: 9px 12px;
+  min-width: 190px;
+  flex: 1 1 200px;
+  border-right: 1px solid var(--rule);
+}
+
+.pulse-eyebrow {
+  font-size: 9.5px;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--ink-3);
+  font-weight: 500;
+}
+
+.pulse-regime-title {
+  font-family: var(--font-sans);
+  font-size: 19px;
+  font-weight: 700;
+  letter-spacing: -0.025em;
+  line-height: 1.15;
+  margin-top: 2px;
+}
+
+.pulse-regime-kpis {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(84px, 1fr));
+  flex: 1.6 1 320px;
+}
+
+.pulse-kpi-cell {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 1px;
+  border: none;
+  border-right: 1px solid var(--rule-soft);
+  background: transparent;
+  padding: 7px 9px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.pulse-kpi-cell:last-child {
+  border-right: none;
+}
+
+.pulse-kpi-cell:hover {
+  background: var(--bg-hover);
+}
+
+.pulse-kpi-name {
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 1.2;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.pulse-breadth-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  border-bottom: 1px solid var(--rule);
+  background: var(--bg-paper);
+}
+
+.pulse-breadth-card {
+  padding: 7px 10px;
+  border-right: 1px solid var(--rule);
+}
+
+.pulse-breadth-card:last-child {
+  border-right: none;
+}
+
+.pulse-card-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  font-size: 10.5px;
+  margin-bottom: 4px;
+}
+
+.pulse-split-bar {
+  display: flex;
+  width: 100%;
+  height: 7px;
+  background: var(--bg-subtle);
+  border: 1px solid var(--rule-soft);
+  overflow: hidden;
+  margin-bottom: 5px;
+}
+
+.pulse-split-pos {
+  height: 100%;
+  background: var(--pos-bar);
+}
+
+.pulse-split-neg {
+  height: 100%;
+  background: var(--neg-bar);
+}
+
+.pulse-stat-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  font-size: 10px;
+  color: var(--ink-2);
+  font-variant-numeric: tabular-nums;
+}
+
+.pulse-section {
+  border-bottom: 1px solid var(--rule);
+}
+
+.pulse-section-label {
+  padding: 4px 8px;
+  background: var(--bg-subtle);
+  border-bottom: 1px solid var(--rule);
+  font-size: 9.5px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--ink-2);
+}
+
+.pulse-bench-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(112px, 1fr));
+  gap: 0;
+  background: var(--bg-paper);
+}
+
+.pulse-bench-card {
+  border: none;
+  border-right: 1px solid var(--rule-soft);
+  border-bottom: 1px solid var(--rule-soft);
+  background: transparent;
+  padding: 6px 8px;
+  text-align: left;
+  cursor: pointer;
+  font-variant-numeric: tabular-nums;
+}
+
+.pulse-bench-card:hover {
+  background: var(--bg-hover);
+}
+
+.pulse-bench-top {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  font-size: 11px;
+}
+
+.pulse-bench-mid {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  font-size: 10px;
+  margin-top: 2px;
+}
+
+.pulse-bench-dmas {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  margin-top: 4px;
+}
+
+.pulse-dma-dot {
+  font-size: 8.5px;
+  line-height: 1;
+  padding: 1.5px 3px;
+  border: 1px solid var(--rule);
+  color: var(--ink-3);
+  background: transparent;
+}
+
+.pulse-dma-dot.on {
+  background: var(--pos-bg);
+  border-color: var(--pos);
+  color: var(--pos);
+  font-weight: 600;
+}
+
+.pulse-rot-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  border-bottom: 1px solid var(--rule);
+}
+
+.pulse-rot-col {
+  min-width: 0;
+  border-right: 1px solid var(--rule);
+}
+
+.pulse-rot-col:last-child {
+  border-right: none;
+}
+
+.pulse-rot-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  padding: 4px 8px;
+  background: var(--bg-subtle);
+  border-bottom: 1px solid var(--rule);
+  font-size: 10px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}

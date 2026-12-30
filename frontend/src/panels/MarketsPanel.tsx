@@ -11,11 +11,15 @@ export function MarketsPanel(): React.ReactElement {
     quotes,
     activeSymbol,
     selectSymbol,
+    selectedMarketGroup,
+    setSelectedMarketGroup,
     personalWatchlist,
     addToWatchlist,
     removeFromWatchlist,
+    openPanel,
   } = useBoard();
-  const [selectedGroup, setSelectedGroup] = useState<string>("ALL");
+  const selectedGroup = selectedMarketGroup;
+  const setSelectedGroup = setSelectedMarketGroup;
   const [search, setSearch] = useState("");
   const [heatmap, setHeatmap] = useState(false);
   const [sortKey, setSortKey] = useState<SortKey>("change");
@@ -257,8 +261,29 @@ export function MarketsPanel(): React.ReactElement {
                     onClick={() => handleRowClick(row)}
                   >
                     <td>
-                      <span style={{ fontWeight: 600 }}>{row.symbol}</span>
-                      {flat.isStale && <span className="warn" title="Stale quote"> *</span>}
+                      <div style={{ display: "flex", alignItems: "center", gap: 4 }}>
+                        <span style={{ fontWeight: 600 }}>{row.symbol}</span>
+                        {flat.isStale && <span className="warn" title="Stale quote"> *</span>}
+                        <button
+                          type="button"
+                          className="muted"
+                          style={{
+                            border: "none",
+                            background: "transparent",
+                            padding: 0,
+                            fontSize: 9.5,
+                            cursor: "pointer",
+                          }}
+                          title={`Open ${row.symbol} chart`}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            handleRowClick(row);
+                            openPanel("chart");
+                          }}
+                        >
+                          ↗
+                        </button>
+                      </div>
                       <span className="sub-line">{flat.name || row.groupName}</span>
                     </td>
                     <td className="num">{fmtPrice(flat.last)}</td>

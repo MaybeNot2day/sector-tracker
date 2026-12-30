@@ -12,6 +12,7 @@ export const DESK_LIST: Array<{ id: DeskId; label: string }> = [
 ];
 
 export const LAUNCHABLE_PANELS: PanelId[] = [
+  "daily-pulse",
   "markets",
   "chart",
   "macro",
@@ -51,25 +52,29 @@ export function applyDeskPreset(api: DockviewApi, desk: DeskId): void {
   const totalH = Math.max(600, window.innerHeight - 48);
 
   if (desk === "front-page") {
-    const markets = add(api, "markets", {
-      initialWidth: Math.round(totalW * 0.25),
-    });
-    const chart = add(api, "chart", {
-      position: { referencePanel: markets, direction: "right" },
-      initialWidth: Math.round(totalW * 0.43),
-      initialHeight: Math.round(totalH * 0.62),
+    const pulse = add(api, "daily-pulse", {
+      initialWidth: Math.round(totalW * 0.45),
     });
     add(api, "reports", {
-      position: { referencePanel: chart, direction: "within" },
+      position: { referencePanel: pulse, direction: "within" },
+      inactive: true,
+    });
+    const markets = add(api, "markets", {
+      position: { referencePanel: pulse, direction: "right" },
+      initialWidth: Math.round(totalW * 0.27),
+      initialHeight: Math.round(totalH * 0.56),
+    });
+    add(api, "chart", {
+      position: { referencePanel: markets, direction: "within" },
       inactive: true,
     });
     const macro = add(api, "macro", {
-      position: { referencePanel: chart, direction: "right" },
-      initialWidth: Math.round(totalW * 0.32),
+      position: { referencePanel: markets, direction: "right" },
+      initialWidth: Math.round(totalW * 0.28),
     });
     const catalysts = add(api, "catalysts", {
-      position: { referencePanel: chart, direction: "below" },
-      initialHeight: Math.round(totalH * 0.38),
+      position: { referencePanel: markets, direction: "below" },
+      initialHeight: Math.round(totalH * 0.44),
     });
     add(api, "news", {
       position: { referencePanel: catalysts, direction: "within" },

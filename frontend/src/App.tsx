@@ -12,6 +12,7 @@ import { applyDeskPreset, type DeskId } from "./layout/presets";
 import { AiTechPanel } from "./panels/AiTechPanel";
 import { CatalystsPanel } from "./panels/CatalystsPanel";
 import { ChartPanel } from "./panels/ChartPanel";
+import { DailyPulsePanel } from "./panels/DailyPulsePanel";
 import { DeribitGexPanel } from "./panels/DeribitGexPanel";
 import { EarningsPanel } from "./panels/EarningsPanel";
 import { EquityOptionsPanel } from "./panels/EquityOptionsPanel";
@@ -29,7 +30,7 @@ import { BoardProvider, PANEL_TITLES, useBoard } from "./state/BoardContext";
 import type { PanelId } from "./types";
 
 const ACTIVE_DESK_KEY = "broadsheet-active-desk-v1";
-const LAYOUT_PREFIX = "broadsheet-layout-v1:";
+const LAYOUT_PREFIX = "broadsheet-layout-v2:";
 
 function withErrorBoundary<P extends object>(
   Comp: React.FunctionComponent<P>,
@@ -45,6 +46,7 @@ function withErrorBoundary<P extends object>(
 }
 
 const COMPONENTS: Record<PanelId, React.FunctionComponent<IDockviewPanelProps<any>>> = {
+  "daily-pulse": withErrorBoundary(DailyPulsePanel, PANEL_TITLES["daily-pulse"]),
   markets: withErrorBoundary(MarketsPanel, PANEL_TITLES.markets),
   chart: withErrorBoundary(ChartPanel, PANEL_TITLES.chart),
   macro: withErrorBoundary(MacroMatrixPanel, PANEL_TITLES.macro),
